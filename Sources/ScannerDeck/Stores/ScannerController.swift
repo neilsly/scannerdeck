@@ -36,6 +36,8 @@ final class ScannerController: ObservableObject {
     @Published private(set) var model = ""
     @Published private(set) var firmware = ""
     @Published private(set) var info: ScannerInfo?
+    /// The menu screen (items + selection) while the scanner is in its menu; nil otherwise.
+    @Published private(set) var menu: MenuStatus?
     @Published private(set) var lastUpdate: Date?
     @Published var hits: [HitRecord] = []
     @Published private(set) var console: [ConsoleLine] = []
@@ -67,6 +69,11 @@ final class ScannerController: ObservableObject {
     /// Receives finished trunked calls for site activity discovery.
     weak var activity: ActivityStore?
     private var watchdog: Timer?
+    /// Restarts push status if the scanner stops sending it while connected.
+    private var stallTimer: Timer?
+    private var stallRestarts = 0
+    /// When the last `MSI` was sent (nil when none is outstanding).
+    private var menuRequestedAt: Date?
 
     init() {
         refreshPorts()
@@ -105,6 +112,7 @@ final class ScannerController: ObservableObject {
             send(ScannerCommand.status)
             send(ScannerCommand.push(intervalMs: pushIntervalMs))
             startWatchdog()
+            startStallTimer()
         } catch {
             state = .disconnected
             lastError = error.localizedDescription
@@ -123,6 +131,10 @@ final class ScannerController: ObservableObject {
         link = nil
         pollTimer?.invalidate(); pollTimer = nil
         watchdog?.invalidate(); watchdog = nil
+        stallTimer?.invalidate(); stallTimer = nil
+        stallRestarts = 0
+        menu = nil
+        menuRequestedAt = nil
         state = .disconnected
         closeOpenHit() // must run before clearing the key, or the in-progress call is lost
         activeHitKey = nil
@@ -131,13 +143,29 @@ final class ScannerController: ObservableObject {
     func send(_ command: String) {
         guard let link else { return }
         link.send(command)
-        if showStatusPacketsInConsole || !(command == "GSI" || command.hasPrefix("PSI")) {
+        if showStatusPacketsInConsole || !(command == "GSI" || command.hasPrefix("PSI") || command == ScannerCommand.menuStatus) {
             log(.sent, command)
         }
     }
 
     func press(_ key: ScannerKey, long: Bool = false) {
         send(ScannerCommand.key(key, long ? .longPress : .press))
+        // In the menu the selection can move without the status packet changing, so ask
+        // for the menu again straight after the key is handled.
+        if info?.isInMenu == true || key == .menu {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                MainActor.assumeIsolated { self?.requestMenu(force: true) }
+            }
+        }
+    }
+
+    /// Sends `MSI` unless one is already waiting for an answer (answers can be lost while
+    /// the scanner is busy, so a request older than 2 s no longer counts).
+    private func requestMenu(force: Bool = false) {
+        guard link != nil, info?.isInMenu == true || force else { return }
+        if !force, let at = menuRequestedAt, Date().timeIntervalSince(at) < 2 { return }
+        menuRequestedAt = Date()
+        send(ScannerCommand.menuStatus)
     }
 
     var volumeRange: ClosedRange<Int> { ScannerCommand.volumeRange(model: model) }
@@ -283,8 +311,23 @@ final class ScannerController: ObservableObject {
                 }
                 self.info = info
                 lastUpdate = Date()
+                stallRestarts = 0
                 updateHits(with: info)
+                if info.isInMenu {
+                    requestMenu()
+                } else if menu != nil {
+                    menu = nil
+                }
                 if showStatusPacketsInConsole { log(.received, "\(command) \(info.mode) – \(info.channelName ?? "")") }
+
+            case let .menu(menu):
+                if state != .connected { state = .connected }
+                menuRequestedAt = nil
+                // A late answer after leaving the menu would show a stale menu.
+                self.menu = info?.isInMenu == true ? menu : nil
+                if showStatusPacketsInConsole {
+                    log(.received, "MSI \(menu.title.isEmpty ? menu.menuType : menu.title) – \(menu.value)")
+                }
 
             case let .response(command, fields, raw):
                 if state != .connected { state = .connected }
@@ -293,6 +336,8 @@ final class ScannerController: ObservableObject {
                 case "VER": firmware = fields.joined(separator: " ")
                 case "PSI" where fields.first == "NG" || fields.first == "ERR":
                     startPolling() // older firmware: fall back to polling GSI
+                case ScannerCommand.menuStatus:
+                    menuRequestedAt = nil // MSI,ERR / NG: not available on this screen
                 default: break
                 }
                 if command != "PSI" || showStatusPacketsInConsole { log(.received, raw) }
@@ -306,6 +351,30 @@ final class ScannerController: ObservableObject {
         pollTimer = Timer.scheduledTimer(withTimeInterval: Double(pushIntervalMs) / 1000, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.send(ScannerCommand.status) }
         }
+    }
+
+    /// If status stops arriving while connected (seen after using the scanner's menu), ask
+    /// for push status again; after two attempts that change nothing, poll with GSI instead.
+    private func startStallTimer() {
+        stallTimer?.invalidate()
+        stallTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkForStall() }
+        }
+    }
+
+    private func checkForStall() {
+        guard link != nil, state == .connected, usbSwitch == .none, pollTimer == nil,
+              let last = lastUpdate else { return }
+        let limit = max(5, Double(pushIntervalMs) / 1000 * 10)
+        guard Date().timeIntervalSince(last) > limit else { return }
+        stallRestarts += 1
+        if stallRestarts > 2 {
+            startPolling()
+            return
+        }
+        log(.info, "No status from the scanner for \(Int(Date().timeIntervalSince(last))) s – restarting status updates")
+        send(ScannerCommand.push(intervalMs: pushIntervalMs))
+        send(ScannerCommand.status)
     }
 
     /// If no status arrives within 3s of connecting, fall back to polling.

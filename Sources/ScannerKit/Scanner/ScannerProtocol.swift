@@ -4,17 +4,23 @@ import Foundation
 public enum ScannerMessage: Sendable {
     /// A `GSI` or `PSI` status document.
     case status(ScannerInfo, command: String)
+    /// An `MSI` menu status document (the scanner's current menu screen).
+    case menu(MenuStatus)
     /// Any other `CMD,field,field...` response line.
     case response(command: String, fields: [String], raw: String)
 }
 
 /// Splits the raw byte stream into messages. Normal responses are a single
-/// `\r`-terminated line; `GSI`/`PSI` responses are a `GSI,<XML>,` header
-/// followed by a multi-line XML document.
+/// `\r`-terminated line; `GSI`/`PSI`/`MSI` responses are a `GSI,<XML>,` header
+/// followed by a (usually multi-line) XML document.
 public struct ResponseFramer: Sendable {
     private var pending = Data()
     private var xmlBuffer: String?
     private var xmlCommand = ""
+    private var xmlEndTag = "</ScannerInfo>"
+
+    /// Commands whose response is an XML document, and the tag that closes it.
+    private static let xmlEndTags = ["GSI": "</ScannerInfo>", "PSI": "</ScannerInfo>", "MSI": "</MSI>"]
 
     public init() {}
 
@@ -34,7 +40,7 @@ public struct ResponseFramer: Sendable {
     private mutating func consume(line: String) -> ScannerMessage? {
         if var buffer = xmlBuffer {
             buffer += line + "\n"
-            if line.contains("</ScannerInfo>") {
+            if line.contains(xmlEndTag) {
                 xmlBuffer = nil
                 return finishXML(buffer)
             }
@@ -45,11 +51,13 @@ public struct ResponseFramer: Sendable {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
 
-        if trimmed.hasPrefix("GSI,<XML>") || trimmed.hasPrefix("PSI,<XML>") {
-            xmlCommand = String(trimmed.prefix(3))
+        let command = String(trimmed.prefix(3))
+        if let endTag = Self.xmlEndTags[command], trimmed.dropFirst(3).hasPrefix(",<XML>") {
+            xmlCommand = command
+            xmlEndTag = endTag
             var rest = String(trimmed.dropFirst("GSI,<XML>".count))
             if rest.hasPrefix(",") { rest.removeFirst() }
-            if rest.contains("</ScannerInfo>") { return finishXML(rest) }
+            if rest.contains(endTag) { return finishXML(rest) }
             xmlBuffer = rest + "\n"
             return nil
         }
@@ -59,7 +67,9 @@ public struct ResponseFramer: Sendable {
     }
 
     private func finishXML(_ xml: String) -> ScannerMessage {
-        if let info = ScannerInfo(xml: xml) {
+        if xmlCommand == "MSI" {
+            if let menu = MenuStatus(xml: xml) { return .menu(menu) }
+        } else if let info = ScannerInfo(xml: xml) {
             return .status(info, command: xmlCommand)
         }
         return .response(command: xmlCommand, fields: ["<unparsed XML>"], raw: xml)
@@ -86,6 +96,8 @@ public enum ScannerCommand {
     public static let firmware = "VER"
     public static let status = "GSI"
     public static let stopPush = "PSI,0"
+    /// `MSI`: the current menu screen (items and selection) while the scanner is in its menu.
+    public static let menuStatus = "MSI"
 
     public static func push(intervalMs: Int) -> String { "PSI,\(max(100, intervalMs))" }
     public static func key(_ key: ScannerKey, _ action: KeyAction = .press) -> String { "KEY,\(key.rawValue),\(action.rawValue)" }

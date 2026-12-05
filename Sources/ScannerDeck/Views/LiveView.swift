@@ -11,7 +11,11 @@ struct LiveView: View {
             ScrollView {
                 HStack(alignment: .top, spacing: 20) {
                     VStack(spacing: 16) {
-                        ScannerDisplay(info: scanner.info, connected: scanner.isConnected)
+                        if scanner.info?.isInMenu == true {
+                            MenuPanel()
+                        } else {
+                            ScannerDisplay(info: scanner.info, connected: scanner.isConnected)
+                        }
                         LevelControls()
                     }
                     .frame(minWidth: 420)
