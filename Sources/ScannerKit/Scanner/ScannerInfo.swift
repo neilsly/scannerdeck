@@ -80,7 +80,18 @@ public struct ScannerInfo: Equatable, Sendable {
 
     /// Whether a channel (rather than a menu / search sweep) is currently shown.
     public var isOnChannel: Bool {
-        (channelName != nil || tgid != nil) && !mode.localizedCaseInsensitiveContains("menu")
+        (channelName != nil || tgid != nil) && !isInMenu
+    }
+
+    /// The scanner is showing its menu (`Mode="Menu tree"`). Status then only carries the
+    /// menu's title; use the `MSI` command (`MenuStatus`) for the items.
+    public var isInMenu: Bool { mode.localizedCaseInsensitiveContains("menu") }
+
+    /// Title of the menu screen being shown, from `<MenuSummary name=…>`.
+    public var menuTitle: String? {
+        guard isInMenu, let raw = attributes(of: "MenuSummary")?["name"] else { return nil }
+        let title = MenuStatus.displayTitle(raw)
+        return title.isEmpty ? nil : title
     }
 }
 

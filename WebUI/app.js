@@ -973,6 +973,64 @@
       h('div', { class: 'disp-head' }, modeEl, h('div', { class: 'spacer' }), flagsEl, signalEl),
       listEl, systemEl, deptEl, chanEl, fieldsEl, textEl);
 
+    // Menu (shown in place of the display while the scanner is in its menu)
+    const menuTitleEl = h('div', { class: 'menu-title' });
+    const menuListEl = h('div', { class: 'menu-list', role: 'listbox', 'aria-label': 'Menu items' });
+    const menuNoteEl = h('div', { class: 'menu-note' });
+    let menuSig = '';
+    let menuMoving = false;
+    const menuCard = h('section', { class: 'card menu-card', hidden: true, 'aria-label': 'Scanner menu' },
+      h('div', { class: 'disp-head' }, h('div', { class: 'disp-mode' }, 'MENU')),
+      menuTitleEl, menuListEl, menuNoteEl,
+      h('div', { class: 'menu-controls' },
+        button('Up', () => sendKey('knobLeft', false), 'small', { title: 'Move up (knob left)' }),
+        button('Down', () => sendKey('knobRight', false), 'small', { title: 'Move down (knob right)' }),
+        button('Select', () => sendKey('enter', false), 'small primary', { title: 'Choose the highlighted item (E/Yes)' }),
+        h('div', { class: 'spacer' }),
+        button('Back', () => sendKey('menu', false), 'small', { title: 'Up one menu level; leaves the menu from the top level' })),
+      h('div', { class: 'hint' }, 'Tap an item to move to it, then Select. Selecting can change settings or start a mode, just like on the scanner.'));
+
+    /** Moves the selection with knob turns; doesn't press Select (that stays explicit). */
+    async function moveMenuTo(menu, item) {
+      if (menuMoving) return;
+      const from = menu.items.findIndex(i => i.selected);
+      const to = menu.items.indexOf(item);
+      if (from < 0 || to < 0 || from === to) return;
+      menuMoving = true;
+      try {
+        for (let n = Math.abs(to - from); n > 0; n--) await sendKey(to > from ? 'knobRight' : 'knobLeft', false);
+      } finally { menuMoving = false; }
+    }
+
+    function renderMenu(info) {
+      const menu = info && info.inMenu ? info.menu : null;
+      show(menuCard, !!(info && info.inMenu));
+      show(display, !(info && info.inMenu));
+      if (!menu) return;
+      setText(menuTitleEl, menu.title);
+      const sig = JSON.stringify([menu.loaded, menu.menuType, menu.value, menu.items]);
+      if (sig === menuSig) return;
+      menuSig = sig;
+      clear(menuListEl);
+      if (!menu.loaded) {
+        setText(menuNoteEl, 'Reading the menu from the scanner…');
+      } else if (!menu.items.length) {
+        setText(menuNoteEl, (menu.value != null ? menu.value + ' – ' : '') +
+          'This screen isn\'t a list. Use the knob and keys on the Front Panel, or Back to leave it.');
+      } else {
+        setText(menuNoteEl, '');
+        let selectedEl = null;
+        for (const item of menu.items) {
+          const row = h('button', { type: 'button', class: 'menu-item' + (item.selected ? ' selected' : ''),
+            role: 'option', 'aria-selected': item.selected ? 'true' : 'false' }, item.name);
+          row.addEventListener('click', () => moveMenuTo(menu, item));
+          if (item.selected) selectedEl = row;
+          menuListEl.appendChild(row);
+        }
+        if (selectedEl) selectedEl.scrollIntoView({ block: 'nearest' });
+      }
+    }
+
     // Levels
     function levelRow(name, label) {
       const input = h('input', { type: 'range', min: 0, max: 15, step: 1, value: 0, 'aria-label': label });
@@ -1065,7 +1123,7 @@
     root.appendChild(h('div', { class: 'live' },
       bar, errorBanner, promptBanner,
       h('div', { class: 'live-grid' },
-        h('div', { class: 'live-main' }, display, levels),
+        h('div', { class: 'live-main' }, display, menuCard, levels),
         keypad),
       recent, about));
 
@@ -1164,6 +1222,7 @@
       const lines = info && info.displayText ? info.displayText : [];
       setText(textEl, lines.join('\n'));
       show(textEl, lines.length > 0);
+      renderMenu(info);
 
       // Levels
       const ranges = st ? st.ranges : null;

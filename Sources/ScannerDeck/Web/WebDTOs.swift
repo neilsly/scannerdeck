@@ -58,7 +58,7 @@ struct LiveStatusDTO: Encodable {
                                 canSwitchToSerial: s.canSwitchToSerial)
         ranges = Ranges(volume: Range(min: s.volumeRange.lowerBound, max: s.volumeRange.upperBound),
                         squelch: Range(min: s.squelchRange.lowerBound, max: s.squelchRange.upperBound))
-        scanner = s.info.map(ScannerStatusDTO.init)
+        scanner = s.info.map { ScannerStatusDTO($0, menu: s.menu) }
         lastError = s.lastError
     }
 }
@@ -91,8 +91,11 @@ struct ScannerStatusDTO: Encodable {
     var usbModePrompt: Bool
     var flags: Flags
     var displayText: [String]
+    /// Present only while the scanner is in its menu (`inMenu`).
+    var inMenu: Bool
+    var menu: MenuDTO?
 
-    init(_ info: ScannerInfo) {
+    init(_ info: ScannerInfo, menu: MenuStatus? = nil) {
         mode = info.mode
         screen = info.screen
         favoritesList = info.favoritesListName
@@ -115,6 +118,33 @@ struct ScannerStatusDTO: Encodable {
         flags = Flags(att: info.property("Att") == "On", rec: info.property("Rec") == "On",
                       mute: info.property("Mute") == "Mute", p25: p25 == "None" ? nil : p25)
         displayText = info.displayText
+        inMenu = info.isInMenu
+        self.menu = info.isInMenu ? MenuDTO(title: menu?.title.isEmpty == false ? menu!.title : (info.menuTitle ?? "Menu"),
+                                            status: menu) : nil
+    }
+}
+
+/// The scanner's menu screen. `loaded` is false until the scanner has answered `MSI`;
+/// `items` is empty for screens that aren't a list.
+struct MenuDTO: Encodable {
+    struct Item: Encodable {
+        var name: String
+        var index: Int
+        var selected: Bool
+    }
+
+    var title: String
+    var loaded: Bool
+    var menuType: String?
+    var value: String?
+    var items: [Item]
+
+    init(title: String, status: MenuStatus?) {
+        self.title = title
+        loaded = status != nil
+        menuType = status?.menuType
+        value = status.map(\.value).flatMap { $0.isEmpty ? nil : $0 }
+        items = status.map { m in m.items.map { Item(name: $0.name, index: $0.index, selected: m.isSelected($0)) } } ?? []
     }
 }
 

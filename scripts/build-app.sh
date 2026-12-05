@@ -80,13 +80,18 @@ done
 if [[ -n "$SIGNED" ]]; then
     echo "Signed with $(codesign -dvv "$APP" 2>&1 | grep -m1 '^Authority=' | cut -d= -f2) ($SIGNED)"
 else
+    if [[ -n "$KEY_LOCKED" && "${ALLOW_ADHOC:-0}" != 1 ]]; then
+        # A valid certificate exists but its key can't be used from this session (e.g. a
+        # shell without access to the login keychain's UI). An ad-hoc build would replace
+        # the signed app and bring back the Keychain prompt, so stop instead.
+        echo "error: your signing certificate ($KEY_LOCKED) is valid, but codesign was refused access" >&2
+        echo "  to its private key from this session. Run ./scripts/build-app.sh from Terminal (click" >&2
+        echo "  \"Always Allow\" if macOS asks), or set ALLOW_ADHOC=1 to build an ad-hoc copy anyway" >&2
+        echo "  (the Keychain will then ask for the RadioReference login again)." >&2
+        exit 1
+    fi
     codesign --force --sign - "$APP" >/dev/null
     echo "Ad-hoc signed (no usable Apple Development identity; the keychain will ask again after each rebuild)"
-    if [[ -n "$KEY_LOCKED" ]]; then
-        echo "  Your signing certificate ($KEY_LOCKED) is valid, but codesign was refused access to its"
-        echo "  private key. Run ./scripts/build-app.sh once from Terminal and click \"Always Allow\" when"
-        echo "  macOS asks whether codesign may use the key. Later builds then sign without asking."
-    fi
 fi
 
 # The bundle is recreated from scratch, so nudge Finder/LaunchServices to re-read the icon.

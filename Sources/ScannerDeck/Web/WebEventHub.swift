@@ -38,7 +38,7 @@ final class WebEventHub {
         }
 
         Publishers.MergeMany([
-            signal(scanner.$info), signal(scanner.$state), signal(scanner.$model), signal(scanner.$firmware),
+            signal(scanner.$info), signal(scanner.$menu), signal(scanner.$state), signal(scanner.$model), signal(scanner.$firmware),
             signal(scanner.$availablePorts), signal(scanner.$selectedPort), signal(scanner.$usbSwitch),
             signal(scanner.$lastError), signal(scanner.$massStorageUntil), signal(scanner.$lastUpdate),
         ])
