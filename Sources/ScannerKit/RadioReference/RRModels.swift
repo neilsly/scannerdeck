@@ -116,7 +116,19 @@ public struct RRTalkgroup: Hashable, Sendable {
 
 // MARK: API calls
 
+public struct RRAccount: Sendable, Equatable {
+    public var username: String
+    /// Premium subscription expiry as RadioReference reports it (e.g. "12-31-2027").
+    public var subscriptionExpires: String
+}
+
 public extension RRClient {
+    /// Checks the username, password and app key; returns the account if all three are accepted.
+    func account() async throws -> RRAccount {
+        let r = try await call("getUserData")
+        return RRAccount(username: r.string("username"), subscriptionExpires: r.string("subExpireDate"))
+    }
+
     func states(countryId: Int = 1) async throws -> [RRState] {
         let r = try await call("getCountryInfo", [.int("coid", countryId)])
         return r.records(having: "stid", "stateName")

@@ -11,12 +11,28 @@ public struct RRCredentials: Codable, Sendable, Equatable {
     }
 
     public var isComplete: Bool { !username.isEmpty && !password.isEmpty && !appKey.isEmpty }
+
+    /// Copy with pasted junk removed: surrounding whitespace and line breaks, plus control and
+    /// invisible formatting characters anywhere. RadioReference's XML parser rejects the whole
+    /// request ("error in msg parsing … Invalid character") if one of those is present.
+    public var sanitized: RRCredentials {
+        RRCredentials(username: Self.clean(username), password: Self.clean(password), appKey: Self.clean(appKey))
+    }
+
+    static func clean(_ s: String) -> String {
+        let scalars = s.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && $0.properties.generalCategory != .format
+        }
+        return String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 
 public enum RRError: LocalizedError {
     case missingCredentials
     case http(Int)
     case fault(String)
+    /// A SOAP fault returned by the server for `method`.
+    case server(message: String, method: String, code: String)
     case badResponse
 
     public var errorDescription: String? {
@@ -24,6 +40,7 @@ public enum RRError: LocalizedError {
         case .missingCredentials: return "Enter your RadioReference username, password and API key in Settings."
         case let .http(code): return "RadioReference returned HTTP \(code)."
         case let .fault(msg): return "RadioReference: \(msg)"
+        case let .server(msg, method, code): return "RadioReference: \(msg) [\(method)\(code.isEmpty ? "" : ", \(code)")]"
         case .badResponse: return "Could not read the RadioReference response."
         }
     }
@@ -44,7 +61,7 @@ public final class RRClient: Sendable {
     private let session: URLSession
 
     public init(credentials: RRCredentials, session: URLSession = .shared) {
-        self.credentials = credentials
+        self.credentials = credentials.sanitized
         self.session = session
     }
 
@@ -60,13 +77,21 @@ public final class RRClient: Sendable {
         let (data, response) = try await session.data(for: request)
         let tree = XMLTree.parse(data)
         if let fault = tree?.first("Fault") {
-            let message = fault.string("faultstring")
-            throw RRError.fault(message.isEmpty ? fault.allText : message)
+            var message = fault.string("faultstring")
+            if message.isEmpty { message = fault.allText }
+            let code = fault.string("faultcode")
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            NSLog("[ScannerDeck] RR fault in %@ (HTTP %d, code %@): %@", method, status, code, message)
+            throw RRError.server(message: message.trimmingCharacters(in: .whitespacesAndNewlines), method: method, code: code)
         }
         if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
+            NSLog("[ScannerDeck] RR HTTP %d in %@: %@", http.statusCode, method, String(decoding: data.prefix(500), as: UTF8.self))
             throw RRError.http(http.statusCode)
         }
-        guard let tree, let body = tree.first("Body") else { throw RRError.badResponse }
+        guard let tree, let body = tree.first("Body") else {
+            NSLog("[ScannerDeck] RR unreadable response to %@: %@", method, String(decoding: data.prefix(500), as: UTF8.self))
+            throw RRError.badResponse
+        }
         return body.first("return") ?? body
     }
 

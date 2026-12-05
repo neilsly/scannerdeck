@@ -8,13 +8,12 @@ struct SettingsView: View {
             ScannerSettings()
                 .tabItem { Label("Scanner", systemImage: "dot.radiowaves.left.and.right") }
         }
-        .frame(width: 520, height: 300)
+        .frame(width: 560, height: 340)
     }
 }
 
 struct RadioReferenceSettings: View {
     @EnvironmentObject private var rr: RadioReferenceStore
-    @State private var saved = false
 
     var body: some View {
         Form {
@@ -27,16 +26,37 @@ struct RadioReferenceSettings: View {
             HStack {
                 Link("Get an API key…", destination: URL(string: "https://www.radioreference.com/account/api")!)
                 Spacer()
-                if saved { Text("Saved").foregroundStyle(.green) }
-                Button("Save") {
-                    rr.saveCredentials()
-                    saved = true
-                }
-                .keyboardShortcut(.defaultAction)
+                Button("Check & Save") { Task { await rr.validateAndSaveCredentials() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(rr.credentialCheck == .checking)
             }
+            checkResult
         }
         .padding(20)
-        .onChange(of: rr.credentials) { _, _ in saved = false }
+        .onChange(of: rr.credentials) { _, _ in
+            if rr.credentialCheck != .checking { rr.credentialCheck = nil }
+        }
+    }
+
+    @ViewBuilder private var checkResult: some View {
+        switch rr.credentialCheck {
+        case nil:
+            EmptyView()
+        case .checking:
+            HStack { ProgressView().controlSize(.small); Text("Checking with RadioReference…") }
+        case let .valid(account):
+            Label("Login OK\(account.username.isEmpty ? "" : " for \(account.username)")\(account.subscriptionExpires.isEmpty ? "" : ". Premium expires \(account.subscriptionExpires)"). Saved.",
+                  systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case let .rejected(message):
+            Label("Not saved. \(message)", systemImage: "xmark.octagon.fill")
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+        case let .unverified(message):
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .textSelection(.enabled)
+        }
     }
 }
 

@@ -40,7 +40,11 @@ final class RadioReferenceStore: ObservableObject {
 
     init() {
         let loaded = Keychain.load(RRCredentials.self, service: Self.keychainService, account: "default")
-        credentials = loaded ?? RRCredentials()
+        credentials = loaded?.sanitized ?? RRCredentials()
+        // Fix credentials saved with pasted line breaks / control characters.
+        if let loaded, loaded.sanitized != loaded {
+            try? Keychain.save(loaded.sanitized, service: Self.keychainService, account: "default")
+        }
         // Items created by an ad-hoc signed build only trust that exact build (its cdhash),
         // so every rebuild prompted for the password. Re-creating the item from a build
         // signed with a real certificate makes the keychain trust the signing identity
@@ -68,7 +72,54 @@ final class RadioReferenceStore: ObservableObject {
     var client: RRClient { RRClient(credentials: credentials) }
     var hasCredentials: Bool { credentials.isComplete }
 
+    enum CredentialCheck: Equatable {
+        case checking
+        case valid(RRAccount)
+        /// RadioReference rejected the login; nothing was saved.
+        case rejected(String)
+        /// Couldn't reach RadioReference; saved anyway.
+        case unverified(String)
+    }
+
+    @Published var credentialCheck: CredentialCheck?
+
+    /// Verifies the credentials with RadioReference, then saves them if they're accepted
+    /// (or if the server couldn't be reached, so an offline save still works).
+    func validateAndSaveCredentials() async {
+        credentials = credentials.sanitized
+        guard credentials.isComplete else {
+            credentialCheck = .rejected("Enter all three: username, password and API key.")
+            return
+        }
+        credentialCheck = .checking
+        do {
+            let account = try await client.account()
+            saveCredentials()
+            credentialCheck = .valid(account)
+            states = []
+            await loadStates()
+        } catch let RRError.server(message, _, code) {
+            credentialCheck = .rejected(Self.explain(message: message, code: code))
+        } catch {
+            saveCredentials()
+            credentialCheck = .unverified("Saved, but couldn't reach RadioReference to check it: \(error.localizedDescription)")
+        }
+    }
+
+    private static func explain(message: String, code: String) -> String {
+        let lower = message.lowercased()
+        if lower.contains("msg parsing") || lower.contains("invalid character") {
+            return "RadioReference couldn't read the request. A field may contain an unusual character; retype it rather than pasting. (\(message))"
+        }
+        if lower.contains("key") { return "API key not accepted: \(message)" }
+        if lower.contains("subscri") || lower.contains("premium") || lower.contains("expire") {
+            return "Account not accepted: \(message)"
+        }
+        return message.isEmpty ? "RadioReference rejected the login (\(code))." : message
+    }
+
     func saveCredentials() {
+        if credentials.sanitized != credentials { credentials = credentials.sanitized }
         do {
             try Keychain.save(credentials, service: Self.keychainService, account: "default")
         } catch {

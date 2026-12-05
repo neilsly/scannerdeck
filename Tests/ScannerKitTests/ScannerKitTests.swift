@@ -409,3 +409,15 @@ final class RadioReferenceTests: XCTestCase {
         XCTAssertEqual(tree.records(having: "tgDec").map(RRClient.talkgroup).map(\.encryption), [.partial, .full])
     }
 }
+
+final class RRCredentialsTests: XCTestCase {
+    func testSanitizedStripsPastedJunk() {
+        let dirty = RRCredentials(username: " neil\n", password: "pa ss\u{0B}\r\n", appKey: "\u{200B}abc-123\t")
+        let clean = dirty.sanitized
+        XCTAssertEqual(clean.username, "neil")
+        XCTAssertEqual(clean.password, "pa ss")
+        XCTAssertEqual(clean.appKey, "abc-123")
+        let xml = RRClient.envelope(method: "getCountryInfo", params: [], credentials: RRClient(credentials: dirty).credentials)
+        XCTAssertFalse(xml.unicodeScalars.contains { $0.value == 0x0B })
+    }
+}
