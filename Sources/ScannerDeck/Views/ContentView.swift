@@ -104,12 +104,23 @@ struct ConnectionBadge: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title).font(.caption.bold())
                 if !scanner.firmware.isEmpty {
-                    Text(scanner.firmware).font(.caption2).foregroundStyle(.secondary)
+                    Text("Firmware " + scanner.firmware.replacingOccurrences(of: "Version ", with: ""))
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
+                Text(Self.appBuild).font(.caption2).foregroundStyle(.secondary)
+                    .help("ScannerDeck version (build number = commit count, then the commit)")
             }
             Spacer()
         }
     }
+
+    /// "App build 12 · personal · fe74367", from the Info.plist written by build-app.sh.
+    static let appBuild: String = {
+        let info = Bundle.main.infoDictionary ?? [:]
+        guard let build = info["CFBundleVersion"] as? String else { return "App: dev build" }
+        let extras = [info["ScannerDeckBranch"], info["ScannerDeckCommit"]].compactMap { $0 as? String }
+        return (["App build \(build)"] + extras).joined(separator: " · ")
+    }()
 
     private var color: Color {
         switch scanner.state {

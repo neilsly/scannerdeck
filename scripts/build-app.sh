@@ -25,7 +25,14 @@ swift scripts/make-icon.swift "$ICONSET" >/dev/null
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/ScannerDeck.icns"
 rm -rf "$(dirname "$ICONSET")"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+# Build number: the commit count, so it goes up with every commit; the commit hash (with
+# "+dirty" for uncommitted changes) is shown next to it in the app's sidebar.
+BUILD_NUMBER="$(git rev-list --count HEAD 2>/dev/null || echo 0)"
+BUILD_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+[[ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]] && BUILD_COMMIT="$BUILD_COMMIT+dirty"
+BUILD_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -36,8 +43,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>ScannerDeck</string>
     <key>CFBundleIconFile</key><string>ScannerDeck</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.0.0</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>1.0.$BUILD_NUMBER</string>
+    <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+    <key>ScannerDeckCommit</key><string>$BUILD_COMMIT</string>
+    <key>ScannerDeckBranch</key><string>$BUILD_BRANCH</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
@@ -78,4 +87,12 @@ fi
 # The bundle is recreated from scratch, so nudge Finder/LaunchServices to re-read the icon.
 touch "$APP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
-echo "Built $PWD/$APP"
+# `open` only brings a running app to the front, so quit the old copy; otherwise the
+# new build wouldn't actually run.
+if pgrep -xq ScannerDeck; then
+    echo "Quitting the running ScannerDeck so the new build starts…"
+    osascript -e 'tell application id "local.scannerdeck" to quit' >/dev/null 2>&1 || true
+    for _ in {1..50}; do pgrep -xq ScannerDeck || break; sleep 0.1; done
+    pgrep -xq ScannerDeck && pkill -x ScannerDeck || true
+fi
+echo "Built $PWD/$APP — build $BUILD_NUMBER ($BUILD_COMMIT, $BUILD_BRANCH)"
