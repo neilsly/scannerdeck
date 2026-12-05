@@ -28,10 +28,7 @@ struct ClipsWindow: View {
 
     private var clips: [Clip] {
         activity.clips(system: id.system, site: id.site, tgid: id.tgid).map { url in
-            let file = url.deletingPathExtension().lastPathComponent
-            let run = file.range(of: "_RUN").map { r in
-                String(file[..<r.upperBound]) + String(file[r.upperBound...].prefix { $0.isNumber })
-            } ?? ""
+            let run = DiscoveryLog.clipRunName(url)
             let length = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.processingFormat.sampleRate }
             return Clip(url: url, time: DiscoveryLog.clipTime(url), length: length, run: run)
         }

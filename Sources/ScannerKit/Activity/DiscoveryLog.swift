@@ -210,6 +210,15 @@ public enum DiscoveryLog {
         return cal.date(from: c)
     }
 
+    /// The Discovery run a copied clip came from, e.g. `A_RUN0002` for
+    /// `A_RUN0002_08-18-08_05-12-2026.wav`; empty when the name has no run prefix.
+    public static func clipRunName(_ url: URL) -> String {
+        let file = url.deletingPathExtension().lastPathComponent
+        return file.range(of: "_RUN").map { r in
+            String(file[..<r.upperBound]) + String(file[r.upperBound...].prefix { $0.isNumber })
+        } ?? ""
+    }
+
     private static func read(_ url: URL) -> String? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)

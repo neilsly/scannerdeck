@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3f47"/>
+      <stop offset="1" stop-color="#1d2026"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)"/>
+  <rect x="27" y="8" width="4" height="16" rx="2" fill="#9aa3ad"/>
+  <rect x="18" y="22" width="22" height="34" rx="5" fill="#2b2f36" stroke="#5b636d" stroke-width="2"/>
+  <rect x="22" y="27" width="14" height="8" rx="1.5" fill="#34c759"/>
+  <g fill="#7d8691">
+    <circle cx="24" cy="41" r="1.8"/><circle cx="29" cy="41" r="1.8"/><circle cx="34" cy="41" r="1.8"/>
+    <circle cx="24" cy="46" r="1.8"/><circle cx="29" cy="46" r="1.8"/><circle cx="34" cy="46" r="1.8"/>
+    <circle cx="24" cy="51" r="1.8"/><circle cx="29" cy="51" r="1.8"/><circle cx="34" cy="51" r="1.8"/>
+  </g>
+  <g fill="none" stroke="#0a84ff" stroke-width="3" stroke-linecap="round">
+    <path d="M45 24a12 12 0 0 1 0 16"/>
+    <path d="M50 19a19 19 0 0 1 0 26"/>
+  </g>
+</svg>

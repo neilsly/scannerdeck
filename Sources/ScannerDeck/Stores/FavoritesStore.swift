@@ -183,6 +183,19 @@ final class FavoritesStore: ObservableObject {
 
     // MARK: Lookup
 
+    /// TGIDs already programmed for this trunked system in any loaded list, or nil when no
+    /// card is loaded.
+    func trunkTGIDs(forSystem system: String) -> Set<String>? {
+        guard directory != nil else { return nil }
+        var out = Set<String>()
+        for list in lists {
+            for sys in list.document.systems where sys.isTrunk && sys.record.name.caseInsensitiveCompare(system) == .orderedSame {
+                for dept in sys.departments { out.formUnion(dept.channels.map { CallRecord.normalize(tgid: $0.tgid) }) }
+            }
+        }
+        return out
+    }
+
     func list(_ l: UUID) -> LoadedList? { lists.first { $0.id == l } }
 
     func system(_ l: UUID, _ s: UUID) -> FavSystem? {

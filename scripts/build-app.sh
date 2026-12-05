@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 # UNIVERSAL=1 builds for Apple Silicon and Intel (used by scripts/release.sh).
 ARCH_FLAGS=()
 [[ "${UNIVERSAL:-0}" == 1 ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)
+# Embed the web UI (WebUI/) so release builds always carry the current files.
+scripts/embed-web.sh --strict
 swift build -c release --product ScannerDeck $ARCH_FLAGS
 BIN="$(swift build -c release $ARCH_FLAGS --show-bin-path)/ScannerDeck"
 
@@ -42,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSLocalNetworkUsageDescription</key><string>ScannerDeck serves its web interface to devices on your network when you turn on Web Access.</string>
 </dict>
 </plist>
 PLIST
@@ -57,8 +60,14 @@ SIGNED=""
 # RELEASE=1 adds the hardened runtime and a secure timestamp, both required for notarization.
 SIGN_FLAGS=()
 [[ "${RELEASE:-0}" == 1 ]] && SIGN_FLAGS=(--options runtime --timestamp)
+KEY_LOCKED=""
 for ID in $CANDIDATES; do
-    codesign --force --sign "$ID" --identifier local.scannerdeck $SIGN_FLAGS "$APP" >/dev/null 2>&1 || continue
+    if ! SIGN_OUT="$(codesign --force --sign "$ID" --identifier local.scannerdeck $SIGN_FLAGS "$APP" 2>&1)"; then
+        # errSecInternalComponent: the certificate is fine but codesign wasn't allowed to use
+        # its private key (the "allow codesign to use key" dialog couldn't be shown here).
+        [[ "$SIGN_OUT" == *errSecInternalComponent* ]] && KEY_LOCKED="$ID"
+        continue
+    fi
     # Capture first: spctl exits non-zero for "rejected", which pipefail would turn into a miss.
     ASSESS="$(spctl --assess -vv --type execute "$APP" 2>&1 || true)"
     if [[ "$ASSESS" == *CSSMERR* ]]; then
@@ -73,6 +82,11 @@ if [[ -n "$SIGNED" ]]; then
 else
     codesign --force --sign - "$APP" >/dev/null
     echo "Ad-hoc signed (no usable Apple Development identity; the keychain will ask again after each rebuild)"
+    if [[ -n "$KEY_LOCKED" ]]; then
+        echo "  Your signing certificate ($KEY_LOCKED) is valid, but codesign was refused access to its"
+        echo "  private key. Run ./scripts/build-app.sh once from Terminal and click \"Always Allow\" when"
+        echo "  macOS asks whether codesign may use the key. Later builds then sign without asking."
+    fi
 fi
 
 # The bundle is recreated from scratch, so nudge Finder/LaunchServices to re-read the icon.

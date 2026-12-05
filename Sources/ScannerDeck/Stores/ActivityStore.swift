@@ -28,7 +28,8 @@ final class ActivityStore: ObservableObject {
     @Published private(set) var clipIndex: [String: [URL]] = [:]
 
     private let file: ActivityLogFile?
-    private let clipsRoot: URL?
+    /// `~/Library/Application Support/ScannerDeck/clips`, where imported clips are copied.
+    let clipsRoot: URL?
     private var resummarize: Task<Void, Never>?
 
     init() {
@@ -190,6 +191,18 @@ final class ActivityStore: ObservableObject {
         calls.first { $0.system == system && $0.site == site }?.start
     }
 
+    /// One row per talkgroup heard on a site, with RadioReference names, categories and
+    /// encryption filled in. Shared by the Site Activity view and the web interface.
+    func talkgroupRows(system: String, site: String, favoritesTGIDs: Set<String>?) -> [TalkgroupRow] {
+        let rrByTGID = rrTalkgroups(for: system)
+        let catNames = Dictionary((catalog(for: system)?.categories ?? []).map { ($0.id, $0.name) }) { a, _ in a }
+        return summaries(system: system, site: site).map { a in
+            let match = rrByTGID[a.tgid]
+            return TalkgroupRow(activity: a, rr: match, categoryName: match.flatMap { catNames[$0.categoryId] } ?? "",
+                                inFavorites: favoritesTGIDs.map { $0.contains(a.tgid) })
+        }
+    }
+
     // MARK: RadioReference enrichment
 
     func rrSystemID(for system: String) -> Int? { rrSystemIDs[system] }
@@ -282,4 +295,27 @@ final class ActivityStore: ObservableObject {
             errorMessage = error.localizedDescription
         }
     }
+}
+
+/// A talkgroup heard on a site, enriched with RadioReference data and favorites membership.
+struct TalkgroupRow: Identifiable, Hashable {
+    var activity: TalkgroupActivity
+    var rr: RRTalkgroupItem?
+    var categoryName: String
+    /// nil when no favorites are loaded.
+    var inFavorites: Bool?
+
+    var id: String { activity.id }
+    var tgid: Int { activity.tgidNumber }
+    var name: String {
+        if let rr { return rr.alpha.isEmpty ? rr.talkgroup.name : rr.alpha }
+        return activity.heardName.isEmpty ? "TGID \(activity.tgid)" : activity.heardName
+    }
+
+    var calls: Int { activity.calls }
+    var airtime: Double { activity.airtime }
+    var lastHeard: Date { activity.lastHeard }
+    var patternRank: Int { activity.pattern == .regular ? 0 : activity.pattern == .learning ? 1 : 2 }
+    /// RadioReference's flag when matched, else what the scanner reported.
+    var encryption: RREncryption { rr?.encryption ?? activity.heardEncryption ?? .none }
 }

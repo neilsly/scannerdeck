@@ -13,6 +13,7 @@ ProScan and BCDx36HP Sentinel do.
 | **Program My Area** | ZIP code → trunked system → nearest site → suggested talkgroups (by county, coverage area, statewide/interop and service type) → program. Writes control channels only and never adds fully encrypted talkgroups. |
 | **Console** | Sends any remote command (`MDL`, `VER`, `GSI`, `KEY,M,P`, …) and shows the responses. |
 | **Favorites (SD Card)** | Opens `BCDx36HP/favorites_lists` on the card (scanner in Mass Storage mode or a card reader). Browse and edit lists → systems → sites/departments → channels/talkgroups: name, avoid, frequency, modulation, tone/NAC, TGID, audio type, service type. Add and delete lists, systems, departments, sites and channels. An "Advanced" editor exposes every raw column. |
+| **Web Access** | Optional built-in web server: use Live Control (status, keypad, volume/squelch), the Hit Log, Site Activity with clip playback, Discovery import, the Console and a read-only Favorites view from a browser on this Mac or a phone on your network. Off by default. |
 | **RadioReference** | Browse by state/county or ZIP code, tick conventional subcategories and trunked systems, and import them into a new or existing favorites list. Sites, frequencies, talkgroup categories and talkgroups come across, and encrypted talkgroups can be skipped. |
 
 Every save first copies the whole `favorites_lists` folder to
@@ -80,6 +81,31 @@ The live API tests are skipped unless you provide credentials yourself:
 RR_CREDENTIALS='{"username":"…","password":"…","appKey":"…"}' swift test --filter RRLive
 ```
 
+### Web Access
+
+Open **ScannerDeck → Settings → Web Access** and turn on **Enable Web Access**.
+
+* **This Mac only** (default) listens on `http://127.0.0.1:8642/` and needs no code.
+* **Devices on my network** listens on every interface and requires an access code. Settings
+  shows a link with the code built in (`http://<your-mac>.local:8642/?code=…`), a QR code for
+  phones, and the same link by IP address for devices that don't resolve `.local` names
+  (some Android phones). Opening the link signs the browser in with a cookie and removes the
+  code from the address bar. **New Code** signs every browser out. From scripts, send
+  `Authorization: Bearer <code>`.
+* The first time it listens on the network, macOS may ask whether ScannerDeck may accept
+  incoming connections: choose **Allow**. "Block all incoming connections" in the firewall
+  settings stops it from working.
+* It is plain **HTTP**: the code and everything else travel unencrypted, and anyone with the
+  code can control the scanner (including the Console). Only use network mode on a network you trust.
+* While Web Access is on, closing the main window keeps ScannerDeck running (click the Dock
+  icon to bring the window back). The Mac must stay awake; idle sleep stops the server.
+* Clips play in the browser once a Discovery run has been imported (they're copied off the card).
+
+The web UI lives in `WebUI/`. After editing it, run `scripts/embed-web.sh` to regenerate
+`Sources/ScannerDeck/Web/WebAssets+Generated.swift` (`build-app.sh` does this for you), or run
+`SCANNERDECK_WEB_DIR=$PWD/WebUI swift run ScannerDeck` to serve the files straight from disk.
+The JSON API is described in `docs/WEB_PLAN.md`.
+
 ## Format notes / caveats
 
 * Favorites files are parsed column-preserving: anything ScannerDeck doesn't model is written back unchanged, and loading then saving an untouched file is byte-identical.
@@ -95,6 +121,9 @@ Sources/ScannerKit/      Protocol, favorites format and RadioReference (no UI; u
   Scanner/               Remote command framing, GSI/PSI status parsing, key commands
   Favorites/             .hpe / f_list.cfg parsing, tree model, record builder, backups
   RadioReference/        SOAP client, API calls, RR → SDS100 value mapping
+  Web/                   HTTP server (Network.framework), parser, router, SSE, access rules, WAV headers
 Sources/ScannerDeck/     SwiftUI app (stores + views)
+  Web/                   Web Access: server controller, JSON API handlers, DTOs, SSE event hub, embedded assets
+WebUI/                   Browser UI (HTML/CSS/JS), embedded by scripts/embed-web.sh
 Tests/ScannerKitTests/
 ```

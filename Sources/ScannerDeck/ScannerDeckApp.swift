@@ -8,7 +8,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Keeps running with no windows while Web Access is on, so the web server stays up.
+    /// Clicking the Dock icon reopens the main window.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !UserDefaults.standard.bool(forKey: WebServerController.enabledKey)
+    }
 }
 
 @main
@@ -19,6 +23,7 @@ struct ScannerDeckApp: App {
     @StateObject private var radioReference = RadioReferenceStore()
     @StateObject private var areaSetup = AreaSetupStore()
     @StateObject private var activity = ActivityStore()
+    @StateObject private var web = WebServerController()
 
     var body: some Scene {
         WindowGroup("ScannerDeck") {
@@ -28,7 +33,10 @@ struct ScannerDeckApp: App {
                 .environmentObject(radioReference)
                 .environmentObject(areaSetup)
                 .environmentObject(activity)
-                .onAppear { scanner.activity = activity }
+                .onAppear {
+                    scanner.activity = activity
+                    web.attach(scanner: scanner, activity: activity, favorites: favorites)
+                }
                 .frame(minWidth: 1000, minHeight: 640)
         }
         .commands {
@@ -65,6 +73,7 @@ struct ScannerDeckApp: App {
             SettingsView()
                 .environmentObject(scanner)
                 .environmentObject(radioReference)
+                .environmentObject(web)
         }
     }
 }

@@ -21,6 +21,9 @@ struct HitRecord: Identifiable, Hashable {
 struct ConsoleLine: Identifiable, Hashable {
     enum Direction { case sent, received, info }
     let id = UUID()
+    /// Increases by one per line for the life of the app (not reset by clearing), so web
+    /// clients can fetch new lines incrementally.
+    let seq: Int
     let date = Date()
     let direction: Direction
     let text: String
@@ -67,6 +70,7 @@ final class ScannerController: ObservableObject {
     /// Receives finished trunked calls for site activity discovery.
     weak var activity: ActivityStore?
     private var watchdog: Timer?
+    private var consoleSeq = 0
 
     init() {
         refreshPorts()
@@ -360,7 +364,8 @@ final class ScannerController: ObservableObject {
     }
 
     private func log(_ direction: ConsoleLine.Direction, _ text: String) {
-        console.append(ConsoleLine(direction: direction, text: text))
+        consoleSeq += 1
+        console.append(ConsoleLine(seq: consoleSeq, direction: direction, text: text))
         if console.count > 2000 { console.removeFirst(console.count - 2000) }
     }
 
@@ -371,6 +376,12 @@ final class ScannerController: ObservableObject {
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.nameFieldStringValue = "scanner-hits.csv"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        let csv = Self.hitsCSV(hits)
+        do { try csv.write(to: url, atomically: true, encoding: .utf8) } catch { lastError = error.localizedDescription }
+    }
+
+    /// CSV of `hits` (newest first, as stored), written oldest first.
+    nonisolated static func hitsCSV(_ hits: [HitRecord]) -> String {
         let fmt = ISO8601DateFormatter()
         func q(_ s: String) -> String { "\"\(s.replacingOccurrences(of: "\"", with: "\"\""))\"" }
         var csv = "start,duration_s,system,department,channel,frequency,tgid,unit_id,site\n"
@@ -378,6 +389,6 @@ final class ScannerController: ObservableObject {
             csv += [fmt.string(from: h.start), String(format: "%.1f", h.duration), q(h.system), q(h.department),
                     q(h.channel), q(h.frequency), q(h.tgid), q(h.unitID), q(h.site)].joined(separator: ",") + "\n"
         }
-        do { try csv.write(to: url, atomically: true, encoding: .utf8) } catch { lastError = error.localizedDescription }
+        return csv
     }
 }

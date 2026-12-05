@@ -200,35 +200,10 @@ struct ActivityView: View {
 
     // MARK: Table
 
-    struct Row: Identifiable, Hashable {
-        var activity: TalkgroupActivity
-        var rr: RRTalkgroupItem?
-        var categoryName: String
-        var inFavorites: Bool?
-
-        var id: String { activity.id }
-        var tgid: Int { activity.tgidNumber }
-        var name: String {
-            if let rr { return rr.alpha.isEmpty ? rr.talkgroup.name : rr.alpha }
-            return activity.heardName.isEmpty ? "TGID \(activity.tgid)" : activity.heardName
-        }
-        var calls: Int { activity.calls }
-        var airtime: Double { activity.airtime }
-        var lastHeard: Date { activity.lastHeard }
-        var patternRank: Int { activity.pattern == .regular ? 0 : activity.pattern == .learning ? 1 : 2 }
-        /// RadioReference's flag when matched, else what the scanner reported.
-        var encryption: RREncryption { rr?.encryption ?? activity.heardEncryption ?? .none }
-    }
+    typealias Row = TalkgroupRow
 
     private func rows(system: String, site: String) -> [Row] {
-        let rrByTGID = activity.rrTalkgroups(for: system)
-        let catNames = Dictionary((activity.catalog(for: system)?.categories ?? []).map { ($0.id, $0.name) }) { a, _ in a }
-        let favTGIDs = favoritesTGIDs(system: system)
-        return activity.summaries(system: system, site: site).map { a in
-            let match = rrByTGID[a.tgid]
-            return Row(activity: a, rr: match, categoryName: match.flatMap { catNames[$0.categoryId] } ?? "",
-                       inFavorites: favTGIDs.map { $0.contains(a.tgid) })
-        }
+        activity.talkgroupRows(system: system, site: site, favoritesTGIDs: favoritesTGIDs(system: system))
         .filter {
             (!notInFavoritesOnly || $0.inFavorites == false) && (!hideVisiting || $0.activity.pattern != .visiting)
                 && encryptionFilter.shows($0.encryption)
@@ -376,14 +351,7 @@ struct ActivityView: View {
 
     /// TGIDs already programmed for this system in any loaded list, or nil when no card is loaded.
     private func favoritesTGIDs(system: String) -> Set<String>? {
-        guard favorites.directory != nil else { return nil }
-        var out = Set<String>()
-        for list in favorites.lists {
-            for sys in list.document.systems where sys.isTrunk && sys.record.name.caseInsensitiveCompare(system) == .orderedSame {
-                for dept in sys.departments { out.formUnion(dept.channels.map { CallRecord.normalize(tgid: $0.tgid) }) }
-            }
-        }
-        return out
+        favorites.trunkTGIDs(forSystem: system)
     }
 
     /// Adds talkgroups to the favorites system through the normal import/merge path.
