@@ -111,4 +111,55 @@ final class MenuStatusTests: XCTestCase {
         XCTAssertEqual(menu.value, "14")
         XCTAssertEqual(menu.input, MenuStatus.Input(maxLength: 2, hint: "(0 - 23)", enabledKeys: "0123456789"))
     }
+    /// "Favorites Quick Key" (Set Quick Key Status): 100 keys sent as six MSI documents,
+    /// Footer No 1…6 with EOT="1" on the last. They must come out as one menu, not six.
+    static func quickKeyParts() -> String {
+        let header = "MSI,<XML>,\r<?xml version=\"1.0\" encoding=\"utf-8\"?>\r"
+            + "<MSI Name=\"Set Quick Key Status\" Index=\"4293073888\" MenuType=\"TypeSelect\" Value=\"00:--------         :---\" Selected=\"0\" >\r"
+        let names = [1: "Kent County", 5: "New Kent", 6: "East Lansing"]
+        let values = [1: "On", 5: "Off", 6: "Off"]
+        var out = ""
+        let parts = stride(from: 0, to: 100, by: 19).map { $0 ..< min($0 + 19, 100) }
+        for (n, range) in parts.enumerated() {
+            out += header
+            for i in range {
+                let label = String(format: "%02d:%@", i, names[i] ?? "--------")
+                out += "  <MenuItem Name=\"\(label)\" Index=\"\(i)\" Value=\"\(values[i] ?? "---")\" />\r"
+            }
+            out += "  <Footer No=\"\(n + 1)\" EOT=\"\(n == parts.count - 1 ? 1 : 0)\"/>\r</MSI>\r"
+        }
+        return out
+    }
+
+    func testMultiPartMenuIsMerged() throws {
+        var framer = ResponseFramer()
+        let messages = framer.feed(Data((Self.quickKeyParts() + "KEY,OK\r").utf8))
+        XCTAssertEqual(messages.count, 2, "one merged menu, then the KEY reply")
+        guard case let .menu(menu) = messages.first else { return XCTFail("\(messages)") }
+        XCTAssertEqual(menu.items.count, 100)
+        XCTAssertEqual(menu.items.map(\.index), Array(0 ..< 100))
+        XCTAssertEqual(menu.items.filter(menu.isSelected).map(\.name), ["00:--------"])
+        XCTAssertEqual(menu.items[1].name, "01:Kent County")
+        XCTAssertEqual(menu.items[1].value, "On")
+        XCTAssertTrue(menu.isLastPart)
+
+        // A second request gives the same single, complete menu (no leftovers from the first).
+        guard case let .menu(again) = framer.feed(Data(Self.quickKeyParts().utf8)).first else { return XCTFail() }
+        XCTAssertEqual(again, menu)
+    }
+
+    /// If the first part is lost (e.g. garbled by a status push), what did arrive is still
+    /// shown once, and the next full reply replaces it.
+    func testMultiPartWithMissingFirstPart() throws {
+        let full = Self.quickKeyParts()
+        let secondStart = full.range(of: "MSI,<XML>", range: full.index(after: full.startIndex) ..< full.endIndex)!
+        var framer = ResponseFramer()
+        let messages = framer.feed(Data(String(full[secondStart.lowerBound...]).utf8))
+        XCTAssertEqual(messages.count, 1)
+        guard case let .menu(menu) = messages.first else { return XCTFail() }
+        XCTAssertEqual(menu.items.first?.index, 0, "selected item restored from Value")
+        XCTAssertEqual(menu.items.count, 100 - 19 + 1)
+        guard case let .menu(next) = framer.feed(Data(full.utf8)).first else { return XCTFail() }
+        XCTAssertEqual(next.items.count, 100)
+    }
 }

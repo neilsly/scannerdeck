@@ -18,6 +18,8 @@ public struct ResponseFramer: Sendable {
     private var xmlBuffer: String?
     private var xmlCommand = ""
     private var xmlEndTag = "</ScannerInfo>"
+    /// Parts of a multi-part `MSI` list received so far.
+    private var menuParts: MenuStatus?
 
     /// Commands whose response is an XML document, and the tag that closes it.
     private static let xmlEndTags = ["GSI": "</ScannerInfo>", "PSI": "</ScannerInfo>", "MSI": "</MSI>"]
@@ -66,13 +68,28 @@ public struct ResponseFramer: Sendable {
         return .response(command: parts[0], fields: Array(parts.dropFirst()), raw: trimmed)
     }
 
-    private func finishXML(_ xml: String) -> ScannerMessage {
+    private mutating func finishXML(_ xml: String) -> ScannerMessage? {
         if xmlCommand == "MSI" {
-            if let menu = MenuStatus(xml: xml) { return .menu(menu) }
+            if let menu = MenuStatus(xml: xml) { return collectMenu(menu) }
         } else if let info = ScannerInfo(xml: xml) {
             return .status(info, command: xmlCommand)
         }
         return .response(command: xmlCommand, fields: ["<unparsed XML>"], raw: xml)
+    }
+
+    /// Long menus arrive as several `MSI` documents (Footer No 1…n, EOT on the last); hand
+    /// on one merged menu instead of each slice, which made the list flick between slices.
+    private mutating func collectMenu(_ menu: MenuStatus) -> ScannerMessage? {
+        let continues = menuParts.map { prev in
+            menu.part.map { $0 == (prev.part ?? 0) + 1 } == true && prev.name == menu.name
+        } ?? false
+        let merged = continues ? menuParts!.appending(menu) : (menu.isComplete ? menu : MenuStatus().appending(menu))
+        if menu.isLastPart {
+            menuParts = nil
+            return .menu(merged)
+        }
+        menuParts = merged
+        return nil
     }
 }
 

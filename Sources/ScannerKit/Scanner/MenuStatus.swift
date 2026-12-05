@@ -24,6 +24,10 @@ import Foundation
 /// Set Minute), Menu goes back without saving.
 ///
 /// Screens that aren't a list (e.g. "Analyze") answer `<MSI MenuType="TypeError">`.
+///
+/// Long lists come in several documents, one after another, each with the same header and
+/// its own slice of the items: `<Footer No="1" EOT="0"/>` … `<Footer No="6" EOT="1"/>` for the
+/// 100 Favorites Quick Keys. `ResponseFramer` merges them with `appending(_:)`.
 public struct MenuStatus: Equatable, Sendable {
     public struct Item: Equatable, Sendable, Identifiable {
         public var name: String
@@ -67,9 +71,13 @@ public struct MenuStatus: Equatable, Sendable {
     public var items: [Item]
     /// Present on `TypeInput` screens.
     public var input: Input?
+    /// Part number from `<Footer No=…>` (nil when there is no footer).
+    public var part: Int?
+    /// `<Footer EOT="1">`: this is the last (or only) part of the list.
+    public var isLastPart: Bool
 
     public init(name: String = "", menuType: String = "", value: String = "", selectedIndex: Int? = nil,
-                items: [Item] = [], input: Input? = nil)
+                items: [Item] = [], input: Input? = nil, part: Int? = nil, isLastPart: Bool = true)
     {
         self.name = name
         self.menuType = menuType
@@ -77,6 +85,8 @@ public struct MenuStatus: Equatable, Sendable {
         self.selectedIndex = selectedIndex
         self.items = items
         self.input = input
+        self.part = part
+        self.isLastPart = isLastPart
     }
 
     public init?(xml: String) {
@@ -94,11 +104,30 @@ public struct MenuStatus: Equatable, Sendable {
         selectedIndex = root["Selected"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         items = collector.items
         input = collector.input
+        part = collector.footer?["No"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        isLastPart = collector.footer?["EOT"].map { $0.trimmingCharacters(in: .whitespaces) != "0" } ?? true
 
-        if let sel = selectedIndex, !items.contains(where: { $0.index == sel }), !value.isEmpty {
-            let item = Item(name: Self.itemName(fromValue: value), index: sel)
-            items.insert(item, at: items.firstIndex { $0.index > sel } ?? items.endIndex)
-        }
+        // A part of a longer list only has a slice of the items; wait for the whole list.
+        if isComplete { restoreSelectedItem() }
+    }
+
+    /// Whether this is a whole list rather than one part of several.
+    public var isComplete: Bool { isLastPart && (part ?? 1) <= 1 }
+
+    /// Adds the next part of a multi-part list (see the type's notes).
+    public func appending(_ next: MenuStatus) -> MenuStatus {
+        var merged = next
+        let known = Set(items.map(\.index))
+        merged.items = items + next.items.filter { !known.contains($0.index) }
+        if merged.isLastPart { merged.restoreSelectedItem() }
+        return merged
+    }
+
+    /// The scanner can report a selected item that isn't in the list; add it back from `value`.
+    mutating func restoreSelectedItem() {
+        guard let sel = selectedIndex, !items.contains(where: { $0.index == sel }), !value.isEmpty else { return }
+        let item = Item(name: Self.itemName(fromValue: value), index: sel)
+        items.insert(item, at: items.firstIndex { $0.index > sel } ?? items.endIndex)
     }
 
     /// Whether this screen is a list of choices (rather than `TypeError` / an empty screen).
@@ -136,6 +165,7 @@ private final class MenuCollector: NSObject, XMLParserDelegate {
     var root: [String: String]?
     var items: [MenuStatus.Item] = []
     var input: MenuStatus.Input?
+    var footer: [String: String]?
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                 qualifiedName qName: String?, attributes attributeDict: [String: String] = [:])
@@ -154,6 +184,8 @@ private final class MenuCollector: NSObject, XMLParserDelegate {
                 hint: (attributeDict["AddedInformation"] ?? "").trimmingCharacters(in: .whitespaces),
                 enabledKeys: attributeDict["EnableKeys"] ?? ""
             )
+        case "Footer":
+            footer = attributeDict
         default:
             break
         }
