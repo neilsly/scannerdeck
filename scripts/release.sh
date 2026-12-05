@@ -19,7 +19,8 @@ xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
 
 UNIVERSAL=1 RELEASE=1 SIGN_IDENTITY="$IDENTITY" ./scripts/build-app.sh
 APP="build/ScannerDeck.app"
-codesign -dvv "$APP" 2>&1 | grep -q '^Authority=Developer ID Application' \
+SIG="$(codesign -dvv "$APP" 2>&1)"
+[[ "$SIG" == *"Authority=Developer ID Application"* ]] \
     || { echo "The app wasn't signed with Developer ID; stopping."; exit 1; }
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 ZIP="build/ScannerDeck-$VERSION.zip"
