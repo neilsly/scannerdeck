@@ -80,4 +80,35 @@ final class MenuStatusTests: XCTestCase {
         XCTAssertEqual(MenuStatus.displayTitle("    --- M E N U ---    "), "Menu")
         XCTAssertEqual(MenuStatus.displayTitle("  Set Delay "), "Set Delay")
     }
+
+    /// "Select Lists to Monitor": each item carries On/Off, and the root Value is padded.
+    func testItemValues() throws {
+        let xml = """
+        <MSI Name="Select Lists to Monitor" Index="4293074228" MenuType="TypeSelect" Value="Search with Scan    :Off" Selected="1" >
+          <MenuItem Name="Full Database" Index="0" Value="Off" />
+          <MenuItem Name="Search with Scan" Index="1" Value="Off" />
+          <MenuItem Name="Kent County" Index="2" Value="On" />
+          <Footer No="1" EOT="1"/>
+        </MSI>
+        """
+        let menu = try XCTUnwrap(MenuStatus(xml: xml))
+        XCTAssertEqual(menu.items.map(\.value), ["Off", "Off", "On"])
+        XCTAssertEqual(menu.items.filter(menu.isSelected).map(\.name), ["Search with Scan"])
+        XCTAssertFalse(menu.isInput)
+        XCTAssertEqual(MenuStatus.itemName(fromValue: "Kent County       :On"), "Kent County")
+        XCTAssertEqual(MenuStatus.itemName(fromValue: "12:30"), "12:30")
+    }
+
+    /// "Set Time" starts with Set Hour, a number entry screen.
+    func testInputScreen() throws {
+        var framer = ResponseFramer()
+        let raw = "MSI,<XML>,\r<?xml version=\"1.0\" encoding=\"utf-8\"?>\r<MSI Name=\"Set Hour\" Index=\"4293035956\" MenuType=\"TypeInput\" Value=\"14\" >\r"
+            + "  <MenuInput MaxLength=\"2\" AddedInformation=\"   (0 - 23)\" EnableKeys=\"0123456789\" />\r  <Footer No=\"1\" EOT=\"1\"/>\r</MSI>\r"
+        guard case let .menu(menu) = framer.feed(Data(raw.utf8)).first else { return XCTFail() }
+        XCTAssertTrue(menu.isInput)
+        XCTAssertFalse(menu.isList)
+        XCTAssertEqual(menu.title, "Set Hour")
+        XCTAssertEqual(menu.value, "14")
+        XCTAssertEqual(menu.input, MenuStatus.Input(maxLength: 2, hint: "(0 - 23)", enabledKeys: "0123456789"))
+    }
 }
