@@ -286,44 +286,55 @@ struct ActivityView: View {
         }
         let skipped = picked.filter { $0.inFavorites != true }.count - addable.count
         let target = favoritesSystem(named: system)
-        return HStack(spacing: 12) {
-            Toggle("Not in favorites only", isOn: $notInFavoritesOnly).toggleStyle(.checkbox)
-                .disabled(favoritesTGIDs(system: system) == nil)
-            Toggle("Hide visiting", isOn: $hideVisiting).toggleStyle(.checkbox)
-            Picker("Encrypted", selection: $encryptionFilter) {
-                ForEach(EncryptionFilter.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .fixedSize()
-            .help("Hide fully encrypted talkgroups (can't be heard), or also those that are only sometimes encrypted")
-            Toggle("Include partly encrypted", isOn: $area.includePartial).toggleStyle(.checkbox)
-                .help("Talkgroups that are sometimes in the clear. Fully encrypted ones are never added.")
-            Spacer()
-            if skipped > 0 {
-                Text("\(skipped) encrypted not added").font(.caption).foregroundStyle(.orange)
-            }
-            if favorites.directory == nil {
-                Text("Load the SD card (Favorites) to add talkgroups").font(.caption).foregroundStyle(.secondary)
-            } else if target == nil {
-                Text("\"\(system)\" isn't in the loaded favorites").font(.caption).foregroundStyle(.secondary)
-            }
-            Menu("Add \(addable.count) to Favorites") {
-                if let target {
-                    ForEach(target.system.departments) { dept in
-                        Button(dept.record.name) { add(addable, to: target, department: dept.record.name) }
-                    }
-                    Divider()
-                    Button("New department \"Discovered\"") { add(addable, to: target, department: "Discovered") }
-                    Button("By RadioReference category") { add(addable, to: target, department: nil) }
-                        .disabled(activity.catalog(for: system) == nil)
+        // Two rows (filters, then actions) so labels don't wrap a word per line in a
+        // narrow window.
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Toggle("Not in favorites only", isOn: $notInFavoritesOnly).toggleStyle(.checkbox)
+                    .fixedSize()
+                    .disabled(favoritesTGIDs(system: system) == nil)
+                Toggle("Hide visiting", isOn: $hideVisiting).toggleStyle(.checkbox).fixedSize()
+                Picker("Encrypted", selection: $encryptionFilter) {
+                    ForEach(EncryptionFilter.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .fixedSize()
+                .help("Hide fully encrypted talkgroups (can't be heard), or also those that are only sometimes encrypted")
+                Toggle("Include partly encrypted", isOn: $area.includePartial).toggleStyle(.checkbox)
+                    .fixedSize()
+                    .help("Talkgroups that are sometimes in the clear. Fully encrypted ones are never added.")
+                Spacer(minLength: 0)
             }
-            .fixedSize()
-            .disabled(target == nil || addable.isEmpty)
-            Menu("Clear History") {
-                Button("Clear \(site.isEmpty ? "this site" : site)", role: .destructive) { activity.clear(system: system, site: site) }
-                Button("Clear all of \(system)", role: .destructive) { activity.clear(system: system, site: nil) }
+            HStack(spacing: 12) {
+                Group {
+                    if skipped > 0 {
+                        Text("\(skipped) encrypted not added").foregroundStyle(.orange)
+                    } else if favorites.directory == nil {
+                        Text("Load the SD card (Favorites) to add talkgroups").foregroundStyle(.secondary)
+                    } else if target == nil {
+                        Text("\"\(system)\" isn't in the loaded favorites").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Menu("Add \(addable.count) to Favorites") {
+                    if let target {
+                        ForEach(target.system.departments) { dept in
+                            Button(dept.record.name) { add(addable, to: target, department: dept.record.name) }
+                        }
+                        Divider()
+                        Button("New department \"Discovered\"") { add(addable, to: target, department: "Discovered") }
+                        Button("By RadioReference category") { add(addable, to: target, department: nil) }
+                            .disabled(activity.catalog(for: system) == nil)
+                    }
+                }
+                .fixedSize()
+                .disabled(target == nil || addable.isEmpty)
+                Menu("Clear History") {
+                    Button("Clear \(site.isEmpty ? "this site" : site)", role: .destructive) { activity.clear(system: system, site: site) }
+                    Button("Clear all of \(system)", role: .destructive) { activity.clear(system: system, site: nil) }
+                }
+                .fixedSize()
             }
-            .fixedSize()
         }
         .padding(10)
     }

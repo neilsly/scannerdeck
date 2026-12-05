@@ -426,7 +426,7 @@ final class ScannerController: ObservableObject {
 
     /// Passes the current (most recent) hit to the activity history if it's a trunked call.
     private func finishHit() {
-        guard let hit = hits.first, !hit.tgid.isEmpty else { return }
+        guard let hit = hits.first, CallRecord.isTalkgroupID(hit.tgid) else { return }
         activity?.record(CallRecord(start: hit.start, end: hit.end, system: hit.system, site: hit.site,
                                     tgid: hit.tgid, name: hit.channel, department: hit.department,
                                     unitID: hit.unitID, frequency: hit.frequency))
