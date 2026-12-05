@@ -1,0 +1,106 @@
+import Foundation
+
+/// Parsed `<ScannerInfo>` document returned by the `GSI` / `PSI` remote commands.
+public struct ScannerInfo: Equatable, Sendable {
+    public struct Element: Equatable, Sendable {
+        public var name: String
+        public var attributes: [String: String]
+    }
+
+    public var mode: String
+    public var screen: String
+    public var elements: [Element]
+    /// Text lines found under `<ViewDescription>` (what is drawn on the LCD).
+    public var displayText: [String]
+
+    public init?(xml: String) {
+        guard let start = xml.range(of: "<ScannerInfo"),
+              let end = xml.range(of: "</ScannerInfo>", options: .backwards),
+              start.lowerBound < end.lowerBound
+        else { return nil }
+        let fragment = String(xml[start.lowerBound ..< end.upperBound])
+
+        let collector = ScannerInfoCollector()
+        let parser = XMLParser(data: Data(fragment.utf8))
+        parser.delegate = collector
+        guard parser.parse(), let root = collector.elements.first, root.name == "ScannerInfo" else { return nil }
+
+        mode = root.attributes["Mode"] ?? ""
+        screen = root.attributes["V_Screen"] ?? ""
+        elements = collector.elements
+        displayText = collector.texts
+    }
+
+    public func attributes(of element: String) -> [String: String]? {
+        elements.first { $0.name == element }?.attributes
+    }
+
+    public func value(_ element: String, _ key: String) -> String? {
+        guard let v = attributes(of: element)?[key]?.trimmingCharacters(in: .whitespaces), !v.isEmpty else { return nil }
+        return v
+    }
+
+    // MARK: Convenience accessors
+
+    /// The scanner is showing "USB Cable Detected / Select USB mode" (Mass Storage = E, Serial Port = .).
+    public var isUSBModePrompt: Bool {
+        let popup = elements.filter { $0.name == "PopupScreen" }.flatMap { $0.attributes.values }
+        return (popup + displayText).contains { $0.localizedCaseInsensitiveContains("Select USB mode") }
+    }
+
+    public var favoritesListName: String? { value("MonitorList", "Name") }
+    public var systemName: String? { value("System", "Name") }
+    public var systemType: String? { value("System", "SystemType") }
+    public var departmentName: String? { value("Department", "Name") }
+    public var siteName: String? { value("Site", "Name") }
+
+    public var channelName: String? {
+        value("TGID", "Name") ?? value("ConvFrequency", "Name") ?? value("SrchFrequency", "Name")
+            ?? value("CcHitsChannel", "Name") ?? value("WxChannel", "Name")
+    }
+
+    public var frequency: String? {
+        value("ConvFrequency", "Freq") ?? value("SrchFrequency", "Freq") ?? value("SiteFrequency", "Freq")
+            ?? value("CcHitsChannel", "Freq") ?? value("WxChannel", "Freq")
+    }
+
+    public var tgid: String? { value("TGID", "TGID") }
+    public var unitID: String? { value("UnitID", "U_Id") ?? value("UnitID", "Name") }
+
+    public func property(_ key: String) -> String? { value("Property", key) }
+    public var signal: Int { Int(property("Sig") ?? "") ?? 0 }
+    public var volume: Int? { property("VOL").flatMap(Int.init) }
+    public var squelch: Int? { property("SQL").flatMap(Int.init) }
+    public var rssi: String? { property("Rssi") }
+
+    public var isHold: Bool {
+        ["System", "Department", "Site", "TGID", "ConvFrequency", "SrchFrequency"]
+            .contains { value($0, "Hold") == "On" }
+    }
+
+    /// Whether a channel (rather than a menu / search sweep) is currently shown.
+    public var isOnChannel: Bool {
+        (channelName != nil || tgid != nil) && !mode.localizedCaseInsensitiveContains("menu")
+    }
+}
+
+private final class ScannerInfoCollector: NSObject, XMLParserDelegate {
+    var elements: [ScannerInfo.Element] = []
+    var texts: [String] = []
+    private var stack: [String] = []
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes attributeDict: [String: String] = [:])
+    {
+        elements.append(.init(name: elementName, attributes: attributeDict))
+        if stack.contains("ViewDescription"), let text = attributeDict["Text"] {
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty { texts.append(trimmed) }
+        }
+        stack.append(elementName)
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if !stack.isEmpty { stack.removeLast() }
+    }
+}

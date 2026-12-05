@@ -1,0 +1,285 @@
+import Foundation
+import ScannerKit
+
+/// Persistent call history and per-site talkgroup activity (backlog #1).
+@MainActor
+final class ActivityStore: ObservableObject {
+    private static let recordingKey = "activity.recording"
+    private static let rrMatchKey = "activity.rrSystemIDs"
+
+    @Published private(set) var calls: [CallRecord] = []
+    @Published private(set) var summaries: [TalkgroupActivity] = []
+    @Published var recording: Bool = UserDefaults.standard.object(forKey: ActivityStore.recordingKey) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(recording, forKey: Self.recordingKey) }
+    }
+
+    /// Scanner system name → RadioReference system id used to fill in names and encryption.
+    @Published private(set) var rrSystemIDs: [String: Int] =
+        UserDefaults.standard.dictionary(forKey: ActivityStore.rrMatchKey) as? [String: Int] ?? [:]
+    @Published private(set) var catalogs: [Int: RRTrunkCatalog] = [:]
+    @Published private(set) var busy: String?
+    @Published var errorMessage: String?
+
+    /// Discovery runs found on the mounted SD card that haven't been imported yet (backlog #4).
+    @Published private(set) var pendingRuns: [DiscoveryRun] = []
+    /// Conventional Discovery runs on the card (not supported yet).
+    @Published private(set) var conventionalRunCount = 0
+    /// Recorded clips copied off the card, by `system|site|tgid`.
+    @Published private(set) var clipIndex: [String: [URL]] = [:]
+
+    private let file: ActivityLogFile?
+    private let clipsRoot: URL?
+    private var resummarize: Task<Void, Never>?
+
+    init() {
+        let url = try? ActivityLogFile.defaultURL()
+        file = url.map(ActivityLogFile.init)
+        clipsRoot = url?.deletingLastPathComponent().appendingPathComponent("clips", isDirectory: true)
+        calls = file?.load() ?? []
+        summaries = ActivityAnalyzer.summarize(calls)
+        rebuildClipIndex()
+    }
+
+    // MARK: Recording
+
+    func record(_ call: CallRecord) {
+        guard recording, !call.tgid.isEmpty else { return }
+        calls.append(call)
+        do { try file?.append([call]) } catch { errorMessage = "Couldn't save activity history: \(error.localizedDescription)" }
+        scheduleSummary()
+    }
+
+    private func scheduleSummary() {
+        resummarize?.cancel()
+        resummarize = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            self.summaries = ActivityAnalyzer.summarize(self.calls)
+        }
+    }
+
+    func clear(system: String, site: String?) {
+        calls.removeAll { $0.system == system && (site == nil || $0.site == site) }
+        do { try file?.rewrite(calls) } catch { errorMessage = error.localizedDescription }
+        summaries = ActivityAnalyzer.summarize(calls)
+        if let dir = clipDirectory(system: system, site: site) { try? FileManager.default.removeItem(at: dir) }
+        rebuildClipIndex()
+    }
+
+    // MARK: Discovery runs from the SD card (backlog #4)
+
+    /// Looks for Discovery runs on mounted scanner cards that aren't in the history yet.
+    func scanCard() {
+        let imported = Set(calls.compactMap(\.source))
+        var runs: [DiscoveryRun] = []
+        var conventional = 0
+        var problems: [String] = []
+        for root in DiscoveryLog.mountedCardRoots() {
+            conventional += DiscoveryLog.conventionalRunFolders(in: root).count
+            for folder in DiscoveryLog.trunkRunFolders(in: root) {
+                do {
+                    let run = try DiscoveryLog.load(folder)
+                    if !run.calls.isEmpty, !imported.contains("discovery:\(run.key)") { runs.append(run) }
+                } catch {
+                    problems.append(error.localizedDescription)
+                }
+            }
+        }
+        pendingRuns = runs
+        conventionalRunCount = conventional
+        if !problems.isEmpty { errorMessage = "Some Discovery runs couldn't be read:\n" + problems.joined(separator: "\n") }
+    }
+
+    /// Adds a run's calls to the history and copies its audio clips off the card.
+    func importRun(_ run: DiscoveryRun) async {
+        guard !calls.contains(where: { $0.source == "discovery:\(run.key)" }) else {
+            pendingRuns.removeAll { $0.key == run.key }
+            return
+        }
+        busy = "Importing \(run.runName)…"
+        defer { busy = nil }
+        let records = run.callRecords()
+        do {
+            try file?.append(records)
+        } catch {
+            errorMessage = "Couldn't save activity history: \(error.localizedDescription)"
+            return
+        }
+        calls.append(contentsOf: records)
+        calls.sort { $0.start < $1.start }
+        summaries = ActivityAnalyzer.summarize(calls)
+        pendingRuns.removeAll { $0.key == run.key }
+
+        if let dest = clipDirectory(system: run.system, site: run.site) {
+            let failures = await Task.detached { Self.copyClips(run, to: dest) }.value
+            if failures > 0 { errorMessage = "\(failures) audio clip(s) couldn't be copied from the card." }
+            rebuildClipIndex()
+        }
+    }
+
+    func clips(system: String, site: String, tgid: String) -> [URL] {
+        clipIndex["\(system)|\(site)|\(tgid)"] ?? []
+    }
+
+    /// `clips/<system>/<site>/<tgid>/<run>_<file>.wav`
+    nonisolated private static func copyClips(_ run: DiscoveryRun, to dest: URL) -> Int {
+        let fm = FileManager.default
+        var failures = 0
+        for (tgid, urls) in run.clips {
+            let dir = dest.appendingPathComponent(tgid, isDirectory: true)
+            do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch { failures += urls.count; continue }
+            for url in urls {
+                let target = dir.appendingPathComponent("\(run.runName)_\(url.lastPathComponent)")
+                if fm.fileExists(atPath: target.path) { continue }
+                do { try fm.copyItem(at: url, to: target) } catch { failures += 1 }
+            }
+        }
+        return failures
+    }
+
+    private func clipDirectory(system: String, site: String?) -> URL? {
+        guard var dir = clipsRoot else { return nil }
+        dir.appendPathComponent(Self.safeName(system), isDirectory: true)
+        if let site { dir.appendPathComponent(Self.safeName(site), isDirectory: true) }
+        return dir
+    }
+
+    private static func safeName(_ s: String) -> String {
+        let cleaned = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return cleaned.isEmpty ? "_" : cleaned
+    }
+
+    /// Rebuilds the clip lookup from disk, mapping folder names back to the history's system/site names.
+    private func rebuildClipIndex() {
+        guard let root = clipsRoot else { return }
+        var names: [String: (String, String)] = [:]
+        for c in calls { names["\(Self.safeName(c.system))/\(Self.safeName(c.site))"] = (c.system, c.site) }
+        let fm = FileManager.default
+        func children(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
+        var index: [String: [URL]] = [:]
+        for sys in children(root) {
+            for site in children(sys) {
+                guard let (system, siteName) = names["\(sys.lastPathComponent)/\(site.lastPathComponent)"] else { continue }
+                for tg in children(site) {
+                    let wavs = children(tg).filter { $0.pathExtension.lowercased() == "wav" }
+                        .sorted { (DiscoveryLog.clipTime($0) ?? .distantPast) < (DiscoveryLog.clipTime($1) ?? .distantPast) }
+                    if !wavs.isEmpty { index["\(system)|\(siteName)|\(tg.lastPathComponent)"] = wavs }
+                }
+            }
+        }
+        clipIndex = index
+    }
+
+    // MARK: Browsing
+
+    var systems: [String] { Array(Set(calls.map(\.system))).filter { !$0.isEmpty }.sorted() }
+
+    func sites(in system: String) -> [String] {
+        Array(Set(calls.filter { $0.system == system }.map(\.site))).sorted()
+    }
+
+    func summaries(system: String, site: String) -> [TalkgroupActivity] {
+        summaries.filter { $0.system == system && $0.site == site }
+    }
+
+    func callCount(system: String, site: String) -> Int {
+        calls.filter { $0.system == system && $0.site == site }.count
+    }
+
+    func loggedSince(system: String, site: String) -> Date? {
+        calls.first { $0.system == system && $0.site == site }?.start
+    }
+
+    // MARK: RadioReference enrichment
+
+    func rrSystemID(for system: String) -> Int? { rrSystemIDs[system] }
+
+    func catalog(for system: String) -> RRTrunkCatalog? {
+        rrSystemIDs[system].flatMap { catalogs[$0] }
+    }
+
+    /// RR talkgroups for a scanner system, by normalised TGID.
+    func rrTalkgroups(for system: String) -> [String: RRTalkgroupItem] {
+        guard let catalog = catalog(for: system) else { return [:] }
+        var out: [String: RRTalkgroupItem] = [:]
+        for tg in catalog.talkgroups where out[tg.talkgroup.tgid] == nil { out[tg.talkgroup.tgid] = tg }
+        return out
+    }
+
+    func match(system: String, toRRSystem id: Int?, using client: RRClient) async {
+        rrSystemIDs[system] = id
+        if id != nil { matchProblems[system] = nil }
+        UserDefaults.standard.set(rrSystemIDs, forKey: Self.rrMatchKey)
+        guard let id, catalogs[id] == nil else { return }
+        await loadCatalog(id, using: client)
+    }
+
+    /// Why the automatic RadioReference match failed, by scanner system name.
+    @Published private(set) var matchProblems: [String: String] = [:]
+    private var matching: Set<String> = []
+
+    /// Matches every logged system that has no RadioReference match yet, and loads the
+    /// catalogs of saved matches. Runs in its own task so leaving the screen or changing the
+    /// selection can't cancel it halfway (a cancelled lookup used to look like "not found").
+    func autoMatchAll(candidates: [RRSystemRef], zip: String, using client: RRClient?) {
+        for system in systems {
+            Task { await autoMatch(system: system, candidates: candidates, zip: zip, using: client) }
+        }
+    }
+
+    /// Matches a scanner system to RadioReference by name, so names and encryption fill in
+    /// without the user knowing RR system ids. Looks in `candidates` first, then in the
+    /// systems serving `zip`. A match the user chose is kept.
+    private func autoMatch(system: String, candidates: [RRSystemRef], zip: String, using client: RRClient?) async {
+        guard !matching.contains(system) else { return }
+        matching.insert(system)
+        defer { matching.remove(system) }
+        guard let client, client.credentials.isComplete else {
+            matchProblems[system] = "Enter your RadioReference login in Settings to get talkgroup names."
+            NSLog("[ScannerDeck] RR match skipped for %@: no credentials", system)
+            return
+        }
+        if let id = rrSystemIDs[system] {
+            if catalogs[id] == nil { await loadCatalog(id, using: client) }
+            return
+        }
+        var hit = RRSystemMatcher.bestMatch(for: system, in: candidates)
+        var problem = "Couldn't find this system on RadioReference automatically."
+        if hit == nil {
+            let zip = zip.trimmingCharacters(in: .whitespaces)
+            if zip.isEmpty {
+                problem = "Couldn't match automatically. Enter your ZIP in Program My Area, or type the RR system ID."
+            } else {
+                busy = "Finding \(system) on RadioReference…"
+                do {
+                    let z = try await client.zipcode(zip)
+                    let county = try await client.county(z.countyId)
+                    hit = RRSystemMatcher.bestMatch(for: system, in: county.systems)
+                    if hit == nil { problem = "Not among the \(county.systems.count) systems RadioReference lists for ZIP \(zip)." }
+                    NSLog("[ScannerDeck] RR match for %@ via ZIP %@: %d systems, hit %@", system, zip, county.systems.count, hit.map { String($0.id) } ?? "none")
+                } catch {
+                    problem = "RadioReference lookup failed: \(error.localizedDescription)"
+                    NSLog("[ScannerDeck] RR match lookup failed for %@: %@", system, "\(error)")
+                }
+                busy = nil
+            }
+        }
+        guard let hit else {
+            matchProblems[system] = problem
+            return
+        }
+        matchProblems[system] = nil
+        await match(system: system, toRRSystem: hit.id, using: client)
+        NSLog("[ScannerDeck] RR matched %@ → %d, catalog loaded: %@", system, hit.id, catalogs[hit.id] == nil ? "no" : "yes")
+    }
+
+    func loadCatalog(_ id: Int, using client: RRClient) async {
+        busy = "Downloading talkgroup names from RadioReference…"
+        defer { busy = nil }
+        do {
+            catalogs[id] = try await RRImporter(client: client).trunkCatalog(systemId: id)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}

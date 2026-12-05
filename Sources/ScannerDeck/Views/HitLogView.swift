@@ -1,0 +1,40 @@
+import SwiftUI
+
+struct HitLogView: View {
+    @EnvironmentObject private var scanner: ScannerController
+    @State private var filter = ""
+    @State private var selection = Set<HitRecord.ID>()
+
+    private var rows: [HitRecord] {
+        guard !filter.isEmpty else { return scanner.hits }
+        return scanner.hits.filter {
+            [$0.system, $0.department, $0.channel, $0.tgid, $0.frequency, $0.unitID]
+                .contains { $0.localizedCaseInsensitiveContains(filter) }
+        }
+    }
+
+    var body: some View {
+        Table(rows, selection: $selection) {
+            TableColumn("Time") { h in Text(h.start.formatted(date: .omitted, time: .standard)).monospacedDigit() }
+                .width(min: 80, ideal: 90)
+            TableColumn("Dur") { h in Text(String(format: "%.1fs", h.duration)).monospacedDigit() }
+                .width(50)
+            TableColumn("System", value: \.system)
+            TableColumn("Department", value: \.department)
+            TableColumn("Channel") { h in Text(h.channel).bold() }
+            TableColumn("Freq", value: \.frequency).width(min: 80, ideal: 100)
+            TableColumn("TGID", value: \.tgid).width(min: 60, ideal: 80)
+            TableColumn("Unit ID", value: \.unitID).width(min: 60, ideal: 80)
+            TableColumn("Site", value: \.site)
+        }
+        .searchable(text: $filter, prompt: "Filter hits")
+        .navigationTitle("Hit Log")
+        .navigationSubtitle("\(scanner.hits.count) transmissions")
+        .toolbar {
+            Button { scanner.exportHitsCSV() } label: { Label("Export CSV", systemImage: "square.and.arrow.up") }
+                .disabled(scanner.hits.isEmpty)
+            Button(role: .destructive) { scanner.hits.removeAll() } label: { Label("Clear", systemImage: "trash") }
+                .disabled(scanner.hits.isEmpty)
+        }
+    }
+}

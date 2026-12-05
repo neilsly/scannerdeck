@@ -1,0 +1,383 @@
+import AppKit
+import Foundation
+import ScannerKit
+import UniformTypeIdentifiers
+
+struct HitRecord: Identifiable, Hashable {
+    let id = UUID()
+    let start: Date
+    var end: Date
+    var system: String
+    var department: String
+    var channel: String
+    var frequency: String
+    var tgid: String
+    var unitID: String
+    var site: String
+
+    var duration: TimeInterval { end.timeIntervalSince(start) }
+}
+
+struct ConsoleLine: Identifiable, Hashable {
+    enum Direction { case sent, received, info }
+    let id = UUID()
+    let date = Date()
+    let direction: Direction
+    let text: String
+}
+
+@MainActor
+final class ScannerController: ObservableObject {
+    enum State: Equatable { case disconnected, connecting, connected }
+
+    @Published var availablePorts: [String] = []
+    @Published var selectedPort: String?
+    @Published private(set) var state: State = .disconnected
+    @Published private(set) var model = ""
+    @Published private(set) var firmware = ""
+    @Published private(set) var info: ScannerInfo?
+    @Published private(set) var lastUpdate: Date?
+    @Published var hits: [HitRecord] = []
+    @Published private(set) var console: [ConsoleLine] = []
+    @Published var lastError: String?
+    @Published var showStatusPacketsInConsole = false
+
+    @Published var pushIntervalMs: Int = UserDefaults.standard.object(forKey: "pushIntervalMs") as? Int ?? 500 {
+        didSet { UserDefaults.standard.set(pushIntervalMs, forKey: "pushIntervalMs") }
+    }
+
+    /// Minutes the scanner stays in Mass Storage (SD card) mode before rebooting to serial.
+    @Published var massStorageMinutes: Int = UserDefaults.standard.object(forKey: "massStorageMinutes") as? Int ?? 30 {
+        didSet { UserDefaults.standard.set(massStorageMinutes, forKey: "massStorageMinutes") }
+    }
+
+    enum USBSwitch: Equatable { case none, toMassStorage, toSerial }
+    /// A USB mode switch that is in progress.
+    @Published private(set) var usbSwitch: USBSwitch = .none
+    /// When the scanner will reboot back to serial on its own (after `MSM`).
+    @Published private(set) var massStorageUntil: Date?
+    /// Set each time the scanner's SD card appears after a switch to Mass Storage mode.
+    @Published private(set) var cardMountedAt: Date?
+
+    private var link: ScannerLink?
+    private var switchTimer: Timer?
+    private var switchDeadline = Date.distantPast
+    private var pollTimer: Timer?
+    private var activeHitKey: String?
+    /// Receives finished trunked calls for site activity discovery.
+    weak var activity: ActivityStore?
+    private var watchdog: Timer?
+
+    init() {
+        refreshPorts()
+    }
+
+    var isConnected: Bool { state == .connected }
+
+    func refreshPorts() {
+        availablePorts = SerialPort.availablePorts()
+        if selectedPort == nil || !availablePorts.contains(selectedPort ?? "") {
+            selectedPort = availablePorts.first
+        }
+    }
+
+    func connect() {
+        guard let path = selectedPort else {
+            lastError = "No scanner found. Connect the SDS100 by USB and choose \"Serial Port\" mode on the scanner."
+            return
+        }
+        disconnect()
+        lastUpdate = nil
+        let link = ScannerLink(path: path)
+        link.onMessages = { [weak self] in self?.handle($0) }
+        link.onDisconnect = { [weak self] error in
+            guard let self else { return }
+            self.log(.info, "Disconnected\(error.map { ": \($0.localizedDescription)" } ?? "")")
+            self.teardown()
+        }
+        do {
+            state = .connecting
+            try link.open()
+            self.link = link
+            log(.info, "Opened \(path)")
+            send(ScannerCommand.model)
+            send(ScannerCommand.firmware)
+            send(ScannerCommand.status)
+            send(ScannerCommand.push(intervalMs: pushIntervalMs))
+            startWatchdog()
+        } catch {
+            state = .disconnected
+            lastError = error.localizedDescription
+        }
+    }
+
+    func disconnect() {
+        guard let link else { return }
+        link.send(ScannerCommand.stopPush)
+        link.close()
+        log(.info, "Closed \(link.path)")
+        teardown()
+    }
+
+    private func teardown() {
+        link = nil
+        pollTimer?.invalidate(); pollTimer = nil
+        watchdog?.invalidate(); watchdog = nil
+        state = .disconnected
+        closeOpenHit() // must run before clearing the key, or the in-progress call is lost
+        activeHitKey = nil
+    }
+
+    func send(_ command: String) {
+        guard let link else { return }
+        link.send(command)
+        if showStatusPacketsInConsole || !(command == "GSI" || command.hasPrefix("PSI")) {
+            log(.sent, command)
+        }
+    }
+
+    func press(_ key: ScannerKey, long: Bool = false) {
+        send(ScannerCommand.key(key, long ? .longPress : .press))
+    }
+
+    var volumeRange: ClosedRange<Int> { ScannerCommand.volumeRange(model: model) }
+    var squelchRange: ClosedRange<Int> { ScannerCommand.squelchRange(model: model) }
+
+    func setVolume(_ v: Int) { send(ScannerCommand.volume(v, model: model)) }
+    func setSquelch(_ v: Int) { send(ScannerCommand.squelch(v, model: model)) }
+
+    func restartPush() {
+        guard isConnected else { return }
+        pollTimer?.invalidate(); pollTimer = nil
+        send(ScannerCommand.push(intervalMs: pushIntervalMs))
+    }
+
+    func clearConsole() { console.removeAll() }
+
+    // MARK: USB mode switching
+
+    /// Scanner SD card volumes currently mounted (scanner in Mass Storage mode or a card reader).
+    var mountedCardVolumes: [URL] {
+        FavoritesFolder.mountedCards().compactMap {
+            try? $0.resourceValues(forKeys: [.volumeURLKey]).volume
+        }
+    }
+
+    var canSwitchToMassStorage: Bool { isConnected && usbSwitch == .none }
+    /// Disabled only while a switch is running or when already talking to the scanner over serial.
+    var canSwitchToSerial: Bool {
+        usbSwitch == .none && (!isConnected || info?.isUSBModePrompt == true)
+    }
+
+    /// Offers to save unsaved favorites, forgets the card, then switches to serial.
+    func switchToSerial(favorites: FavoritesStore) {
+        guard favorites.confirmLeavingCard() else { return }
+        favorites.unloadCard()
+        switchToSerial()
+    }
+
+    /// Reboots the scanner into Mass Storage mode so its SD card mounts on this Mac.
+    func switchToMassStorage() {
+        guard isConnected, let link else {
+            lastError = "Connect to the scanner in Serial Port mode first."
+            return
+        }
+        let seconds = min(max(massStorageMinutes * 60, ScannerCommand.massStorageSecondsRange.lowerBound),
+                          ScannerCommand.massStorageSecondsRange.upperBound)
+        if info?.isUSBModePrompt == true {
+            send(ScannerCommand.chooseMassStorage)
+            massStorageUntil = nil
+        } else {
+            link.send(ScannerCommand.stopPush)
+            send(ScannerCommand.massStorage(seconds: seconds))
+            massStorageUntil = Date().addingTimeInterval(TimeInterval(seconds))
+        }
+        log(.info, "Switching scanner to SD card (Mass Storage) mode…")
+        beginSwitch(.toMassStorage, timeout: 60)
+        // The scanner drops the serial port as it re-enumerates; let the command flush first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, self.usbSwitch == .toMassStorage, let link = self.link else { return }
+            link.close()
+            self.teardown()
+        }
+    }
+
+    /// Ejects the scanner's SD card (ending Mass Storage mode) and reconnects over serial.
+    func switchToSerial() {
+        if isConnected, info?.isUSBModePrompt == true {
+            send(ScannerCommand.chooseSerialPort)
+            return
+        }
+        let volumes = mountedCardVolumes
+        log(.info, volumes.isEmpty ? "Waiting for the scanner's serial port…" : "Ejecting SD card to return the scanner to Serial Port mode…")
+        beginSwitch(.toSerial, timeout: 120)
+        guard !volumes.isEmpty else { return }
+        Task.detached {
+            var failure: String?
+            for volume in volumes {
+                do { try NSWorkspace.shared.unmountAndEjectDevice(at: volume) } catch {
+                    failure = "Could not eject \(volume.lastPathComponent): \(error.localizedDescription)"
+                }
+            }
+            await MainActor.run { [failure] in
+                guard let failure else { return }
+                self.lastError = failure + " Close any files open on the card and try again."
+                self.endSwitch()
+            }
+        }
+    }
+
+    private func beginSwitch(_ kind: USBSwitch, timeout: TimeInterval) {
+        usbSwitch = kind
+        switchDeadline = Date().addingTimeInterval(timeout)
+        switchTimer?.invalidate()
+        switchTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkSwitch() }
+        }
+    }
+
+    private func endSwitch() {
+        usbSwitch = .none
+        switchTimer?.invalidate(); switchTimer = nil
+    }
+
+    private func checkSwitch() {
+        switch usbSwitch {
+        case .none:
+            endSwitch()
+        case .toMassStorage:
+            if !mountedCardVolumes.isEmpty {
+                log(.info, "Scanner SD card mounted")
+                cardMountedAt = Date()
+                endSwitch()
+            } else if Date() > switchDeadline {
+                lastError = "The scanner's SD card didn't appear. Check the scanner's screen; it may be asking you to choose Mass Storage."
+                endSwitch()
+            }
+        case .toSerial:
+            massStorageUntil = nil
+            if isConnected, lastUpdate != nil {
+                endSwitch()
+                return
+            }
+            if state == .disconnected, mountedCardVolumes.isEmpty {
+                refreshPorts()
+                if selectedPort != nil { connect() }
+            }
+            if Date() > switchDeadline {
+                lastError = "The scanner didn't come back in Serial Port mode. If it's showing \"Select USB mode\", press . (decimal) on the scanner."
+                endSwitch()
+            }
+        }
+    }
+
+    // MARK: Incoming
+
+    private func handle(_ messages: [ScannerMessage]) {
+        for message in messages {
+            switch message {
+            case let .status(info, command):
+                if state != .connected { state = .connected }
+                if usbSwitch == .toSerial, info.isUSBModePrompt {
+                    send(ScannerCommand.chooseSerialPort) // answer the boot-time USB prompt
+                }
+                self.info = info
+                lastUpdate = Date()
+                updateHits(with: info)
+                if showStatusPacketsInConsole { log(.received, "\(command) \(info.mode) – \(info.channelName ?? "")") }
+
+            case let .response(command, fields, raw):
+                if state != .connected { state = .connected }
+                switch command {
+                case "MDL": model = fields.first ?? ""
+                case "VER": firmware = fields.joined(separator: " ")
+                case "PSI" where fields.first == "NG" || fields.first == "ERR":
+                    startPolling() // older firmware: fall back to polling GSI
+                default: break
+                }
+                if command != "PSI" || showStatusPacketsInConsole { log(.received, raw) }
+            }
+        }
+    }
+
+    private func startPolling() {
+        guard pollTimer == nil else { return }
+        log(.info, "Push mode unavailable – polling GSI every \(pushIntervalMs) ms")
+        pollTimer = Timer.scheduledTimer(withTimeInterval: Double(pushIntervalMs) / 1000, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.send(ScannerCommand.status) }
+        }
+    }
+
+    /// If no status arrives within 3s of connecting, fall back to polling.
+    private func startWatchdog() {
+        watchdog = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.link != nil else { return }
+                if self.lastUpdate == nil { self.startPolling() }
+            }
+        }
+    }
+
+    private func updateHits(with info: ScannerInfo) {
+        // In ID Search, talkgroups that aren't in favorites have no name, only a TGID.
+        let channel = info.channelName ?? info.tgid.map { "TGID \(CallRecord.normalize(tgid: $0))" }
+        guard info.signal > 0, info.isOnChannel, let channel else {
+            if activeHitKey != nil { closeOpenHit() }
+            activeHitKey = nil
+            return
+        }
+        let key = [info.systemName, info.departmentName, channel, info.tgid, info.frequency]
+            .map { $0 ?? "" }.joined(separator: "|")
+        let now = Date()
+        if key == activeHitKey, let last = hits.indices.first {
+            hits[last].end = now
+            if let unit = info.unitID { hits[last].unitID = unit }
+            return
+        }
+        if activeHitKey != nil { finishHit() }
+        activeHitKey = key
+        let hit = HitRecord(start: now, end: now,
+                            system: info.systemName ?? "", department: info.departmentName ?? "",
+                            channel: channel, frequency: info.frequency ?? "", tgid: info.tgid ?? "",
+                            unitID: info.unitID ?? "", site: info.siteName ?? "")
+        hits.insert(hit, at: 0)
+        if hits.count > 5000 { hits.removeLast(hits.count - 5000) }
+    }
+
+    private func closeOpenHit() {
+        if let first = hits.indices.first, activeHitKey != nil {
+            hits[first].end = Date()
+            finishHit()
+        }
+    }
+
+    /// Passes the current (most recent) hit to the activity history if it's a trunked call.
+    private func finishHit() {
+        guard let hit = hits.first, !hit.tgid.isEmpty else { return }
+        activity?.record(CallRecord(start: hit.start, end: hit.end, system: hit.system, site: hit.site,
+                                    tgid: hit.tgid, name: hit.channel, department: hit.department,
+                                    unitID: hit.unitID, frequency: hit.frequency))
+    }
+
+    private func log(_ direction: ConsoleLine.Direction, _ text: String) {
+        console.append(ConsoleLine(direction: direction, text: text))
+        if console.count > 2000 { console.removeFirst(console.count - 2000) }
+    }
+
+    // MARK: Export
+
+    func exportHitsCSV() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = "scanner-hits.csv"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let fmt = ISO8601DateFormatter()
+        func q(_ s: String) -> String { "\"\(s.replacingOccurrences(of: "\"", with: "\"\""))\"" }
+        var csv = "start,duration_s,system,department,channel,frequency,tgid,unit_id,site\n"
+        for h in hits.reversed() {
+            csv += [fmt.string(from: h.start), String(format: "%.1f", h.duration), q(h.system), q(h.department),
+                    q(h.channel), q(h.frequency), q(h.tgid), q(h.unitID), q(h.site)].joined(separator: ",") + "\n"
+        }
+        do { try csv.write(to: url, atomically: true, encoding: .utf8) } catch { lastError = error.localizedDescription }
+    }
+}

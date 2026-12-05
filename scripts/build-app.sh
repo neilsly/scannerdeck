@@ -1,0 +1,75 @@
+#!/bin/zsh
+# Builds ScannerDeck.app (release) into ./build and signs it.
+#
+# Signing: uses SIGN_IDENTITY if set, else the first valid "Apple Development" identity in
+# the keychain, else ad-hoc. A real identity matters: the keychain remembers "Always Allow"
+# by the app's signing identity, so a stable certificate means no password prompt after
+# each rebuild. Ad-hoc signatures change with every build, so macOS asks again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+swift build -c release --product ScannerDeck
+BIN="$(swift build -c release --show-bin-path)/ScannerDeck"
+
+APP="build/ScannerDeck.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/ScannerDeck"
+
+# App icon, drawn by scripts/make-icon.swift.
+ICONSET="$(mktemp -d)/ScannerDeck.iconset"
+swift scripts/make-icon.swift "$ICONSET" >/dev/null
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/ScannerDeck.icns"
+rm -rf "$(dirname "$ICONSET")"
+
+cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>ScannerDeck</string>
+    <key>CFBundleDisplayName</key><string>ScannerDeck</string>
+    <key>CFBundleIdentifier</key><string>local.scannerdeck</string>
+    <key>CFBundleExecutable</key><string>ScannerDeck</string>
+    <key>CFBundleIconFile</key><string>ScannerDeck</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+
+# Try each Apple Development identity, newest listing order, and keep the first one Apple
+# hasn't revoked. `find-identity -v` only checks locally; a revoked certificate makes macOS
+# treat the app as malware and move it to the Trash, so ask Gatekeeper (online) after signing.
+# "rejected" from spctl is expected (not notarized) and fine for a local build; only
+# CSSMERR_TP_CERT_REVOKED (or any other CSSMERR) disqualifies an identity.
+CANDIDATES=(${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | grep -v REVOKED | grep '"Apple Development' | awk '{print $2}')})
+SIGNED=""
+for ID in $CANDIDATES; do
+    codesign --force --sign "$ID" --identifier local.scannerdeck "$APP" >/dev/null 2>&1 || continue
+    # Capture first: spctl exits non-zero for "rejected", which pipefail would turn into a miss.
+    ASSESS="$(spctl --assess -vv --type execute "$APP" 2>&1 || true)"
+    if [[ "$ASSESS" == *CSSMERR* ]]; then
+        echo "Skipping revoked/invalid signing identity $ID"
+        continue
+    fi
+    SIGNED="$ID"
+    break
+done
+if [[ -n "$SIGNED" ]]; then
+    echo "Signed with $(codesign -dvv "$APP" 2>&1 | grep -m1 '^Authority=' | cut -d= -f2) ($SIGNED)"
+else
+    codesign --force --sign - "$APP" >/dev/null
+    echo "Ad-hoc signed (no usable Apple Development identity; the keychain will ask again after each rebuild)"
+fi
+
+# The bundle is recreated from scratch, so nudge Finder/LaunchServices to re-read the icon.
+touch "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+echo "Built $PWD/$APP"
