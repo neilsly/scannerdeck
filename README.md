@@ -28,6 +28,23 @@ swift test                       # unit tests
 ./scripts/build-app.sh           # produces build/ScannerDeck.app
 ```
 
+Or download the signed, notarized app (Apple Silicon and Intel) from
+[Releases](https://github.com/neilsly/scannerdeck/releases).
+
+### Releasing (maintainers)
+
+`scripts/release.sh` builds a universal app, signs it with Developer ID and the hardened
+runtime, notarizes and staples it, and attaches the zip to the GitHub release `v<version>`.
+One-time setup:
+
+1. In Xcode → Settings → Accounts → Manage Certificates, add a **Developer ID Application**
+   certificate. Or create one at developer.apple.com → Certificates.
+2. Create an app-specific password at account.apple.com, then save notary credentials:
+   `xcrun notarytool store-credentials scannerdeck --apple-id <apple-id> --team-id <team-id>`
+
+Bump `CFBundleShortVersionString` in `scripts/build-app.sh`, tag `v<version>`, push the
+tag, and run `./scripts/release.sh`.
+
 ## Using it with the SDS100
 
 When you plug in USB, the scanner asks which mode to use:

@@ -8,8 +8,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release --product ScannerDeck
-BIN="$(swift build -c release --show-bin-path)/ScannerDeck"
+# UNIVERSAL=1 builds for Apple Silicon and Intel (used by scripts/release.sh).
+ARCH_FLAGS=()
+[[ "${UNIVERSAL:-0}" == 1 ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)
+swift build -c release --product ScannerDeck $ARCH_FLAGS
+BIN="$(swift build -c release $ARCH_FLAGS --show-bin-path)/ScannerDeck"
 
 APP="build/ScannerDeck.app"
 rm -rf "$APP"
@@ -51,8 +54,11 @@ PLIST
 CANDIDATES=(${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
     | grep -v REVOKED | grep '"Apple Development' | awk '{print $2}')})
 SIGNED=""
+# RELEASE=1 adds the hardened runtime and a secure timestamp, both required for notarization.
+SIGN_FLAGS=()
+[[ "${RELEASE:-0}" == 1 ]] && SIGN_FLAGS=(--options runtime --timestamp)
 for ID in $CANDIDATES; do
-    codesign --force --sign "$ID" --identifier local.scannerdeck "$APP" >/dev/null 2>&1 || continue
+    codesign --force --sign "$ID" --identifier local.scannerdeck $SIGN_FLAGS "$APP" >/dev/null 2>&1 || continue
     # Capture first: spctl exits non-zero for "rejected", which pipefail would turn into a miss.
     ASSESS="$(spctl --assess -vv --type execute "$APP" 2>&1 || true)"
     if [[ "$ASSESS" == *CSSMERR* ]]; then
