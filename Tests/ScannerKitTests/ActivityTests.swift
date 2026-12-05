@@ -92,4 +92,30 @@ final class ActivityTests: XCTestCase {
         try log.rewrite([b])
         XCTAssertEqual(log.load(), [b])
     }
+
+    /// On a trunked site's control channel the scanner shows `TGID:---`; that's not a call.
+    func testPlaceholderTalkgroupIsNotACall() throws {
+        XCTAssertFalse(CallRecord.isTalkgroupID("TGID:---"))
+        XCTAssertFalse(CallRecord.isTalkgroupID("---"))
+        XCTAssertFalse(CallRecord.isTalkgroupID(""))
+        XCTAssertTrue(CallRecord.isTalkgroupID("TGID:3152"))
+
+        let t = Date()
+        let junk = CallRecord(start: t, end: t, system: "S", site: "A", tgid: "---", name: "TGID ---")
+        let real = CallRecord(start: t, end: t.addingTimeInterval(5), system: "S", site: "A", tgid: "3152")
+        XCTAssertEqual(ActivityAnalyzer.summarize([junk, real]).map(\.tgid), ["3152"])
+
+        let xml = """
+        <ScannerInfo Mode="Trunk Scan" V_Screen="trunk_scan">
+          <System Name="MPSCS" /><Site Name="Kent County Simulcast" />
+          <TGID Name="" TGID="TGID:---" />
+          <SiteFrequency Freq=" 853.250000MHz" />
+          <Property Sig="5" />
+        </ScannerInfo>
+        """
+        let info = try XCTUnwrap(ScannerInfo(xml: xml))
+        XCTAssertNil(info.tgid)
+        XCTAssertNil(info.channelName)
+        XCTAssertFalse(info.isOnChannel)
+    }
 }

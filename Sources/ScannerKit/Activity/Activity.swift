@@ -29,6 +29,14 @@ public struct CallRecord: Codable, Hashable, Sendable {
 
     public var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
 
+    /// Whether `raw` names a real talkgroup (`TGID:3152`), not a placeholder like `TGID:---`.
+    public static func isTalkgroupID(_ raw: String) -> Bool {
+        normalize(tgid: raw).contains { $0.isNumber }
+    }
+
+    /// Whether this record is a real call (has a talkgroup ID).
+    public var hasTalkgroup: Bool { Self.isTalkgroupID(tgid) }
+
     /// Strips the scanner's `TGID:` / `UID:` style prefixes and whitespace.
     public static func normalize(tgid raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespaces)
@@ -115,7 +123,7 @@ public enum ActivityAnalyzer {
         }
 
         var byKey: [String: [CallRecord]] = [:]
-        for c in calls where !c.tgid.isEmpty {
+        for c in calls where c.hasTalkgroup {
             byKey["\(c.system)|\(c.site)|\(c.tgid)", default: []].append(c)
         }
 

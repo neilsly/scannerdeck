@@ -35,7 +35,10 @@ final class ActivityStore: ObservableObject {
         let url = try? ActivityLogFile.defaultURL()
         file = url.map(ActivityLogFile.init)
         clipsRoot = url?.deletingLastPathComponent().appendingPathComponent("clips", isDirectory: true)
-        calls = file?.load() ?? []
+        let loaded = file?.load() ?? []
+        // Older builds logged the control channel's "TGID ---" placeholder as calls.
+        calls = loaded.filter(\.hasTalkgroup)
+        if calls.count != loaded.count { try? file?.rewrite(calls) }
         summaries = ActivityAnalyzer.summarize(calls)
         rebuildClipIndex()
     }
@@ -43,7 +46,7 @@ final class ActivityStore: ObservableObject {
     // MARK: Recording
 
     func record(_ call: CallRecord) {
-        guard recording, !call.tgid.isEmpty else { return }
+        guard recording, call.hasTalkgroup else { return }
         calls.append(call)
         do { try file?.append([call]) } catch { errorMessage = "Couldn't save activity history: \(error.localizedDescription)" }
         scheduleSummary()

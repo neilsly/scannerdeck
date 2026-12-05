@@ -55,7 +55,8 @@ public struct ScannerInfo: Equatable, Sendable {
     public var siteName: String? { value("Site", "Name") }
 
     public var channelName: String? {
-        value("TGID", "Name") ?? value("ConvFrequency", "Name") ?? value("SrchFrequency", "Name")
+        // "TGID ---" (no talkgroup yet, e.g. parked on a control channel) isn't a channel.
+        (tgid != nil ? value("TGID", "Name") : nil) ?? value("ConvFrequency", "Name") ?? value("SrchFrequency", "Name")
             ?? value("CcHitsChannel", "Name") ?? value("WxChannel", "Name")
     }
 
@@ -64,7 +65,12 @@ public struct ScannerInfo: Equatable, Sendable {
             ?? value("CcHitsChannel", "Freq") ?? value("WxChannel", "Freq")
     }
 
-    public var tgid: String? { value("TGID", "TGID") }
+    /// The talkgroup ID, or nil when the scanner shows a placeholder such as `TGID:---`
+    /// (it does that on a trunked site's control channel between calls).
+    public var tgid: String? {
+        guard let raw = value("TGID", "TGID"), CallRecord.isTalkgroupID(raw) else { return nil }
+        return raw
+    }
     public var unitID: String? { value("UnitID", "U_Id") ?? value("UnitID", "Name") }
 
     public func property(_ key: String) -> String? { value("Property", key) }

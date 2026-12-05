@@ -170,7 +170,7 @@ public enum DiscoveryLog {
         for f in lines(detail) where f[0] == "Detail_T_Log" {
             guard let time = formatter.date(from: field(f, 1)) else { continue }
             let tgid = CallRecord.normalize(tgid: field(f, 2))
-            guard !tgid.isEmpty else { continue }
+            guard CallRecord.isTalkgroupID(tgid) else { continue }
             let unit = field(f, 5)
             run.calls.append(DiscoveryCall(time: time, tgid: tgid, encrypted: field(f, 3) == "ENCRYPTED",
                                            recordedSeconds: Int(field(f, 4)) ?? 0,
