@@ -979,16 +979,30 @@
     const menuNoteEl = h('div', { class: 'menu-note' });
     let menuSig = '';
     let menuMoving = false;
-    const menuCard = h('section', { class: 'card menu-card', hidden: true, 'aria-label': 'Scanner menu' },
-      h('div', { class: 'disp-head' }, h('div', { class: 'disp-mode' }, 'MENU')),
-      menuTitleEl, menuListEl, menuNoteEl,
+    // Number entry (Set Hour, Set Year…): value, hint, digit pad, Accept / Cancel.
+    const inputValueEl = h('div', { class: 'menu-input-value' });
+    const inputHintEl = h('div', { class: 'menu-input-hint' });
+    const inputPadEl = h('div', { class: 'menu-input-pad' });
+    let inputKeysSig = '';
+    const menuInputEl = h('div', { class: 'menu-input', hidden: true },
+      h('div', { class: 'menu-input-row' }, inputValueEl, inputHintEl),
+      inputPadEl,
+      h('div', { class: 'menu-controls' },
+        button('Accept', () => sendKey('enter', false), 'small primary', { title: 'Accept this value and go to the next field (E/Yes)' }),
+        h('div', { class: 'spacer' }),
+        button('Cancel', () => sendKey('menu', false), 'small', { title: 'Go back without saving this field (Menu key)' })),
+      h('div', { class: 'hint' }, 'Type the digits; the value updates as the scanner takes them. Accept moves on (e.g. hour to minute); the scanner saves after the last field.'));
+    const menuListControls = h('div', { class: 'menu-list-controls' },
       h('div', { class: 'menu-controls' },
         button('Up', () => sendKey('knobLeft', false), 'small', { title: 'Move up (knob left)' }),
         button('Down', () => sendKey('knobRight', false), 'small', { title: 'Move down (knob right)' }),
         button('Select', () => sendKey('enter', false), 'small primary', { title: 'Choose the highlighted item (E/Yes)' }),
         h('div', { class: 'spacer' }),
-        button('Back', () => sendKey('menu', false), 'small', { title: 'Up one menu level; leaves the menu from the top level' })),
+        button('Back', () => sendKey('menu', false), 'small', { title: 'Up one menu level without saving; leaves the menu from the top level' })),
       h('div', { class: 'hint' }, 'Tap an item to move to it, then Select. Selecting can change settings or start a mode, just like on the scanner.'));
+    const menuCard = h('section', { class: 'card menu-card', hidden: true, 'aria-label': 'Scanner menu' },
+      h('div', { class: 'disp-head' }, h('div', { class: 'disp-mode' }, 'MENU')),
+      menuTitleEl, menuListEl, menuNoteEl, menuInputEl, menuListControls);
 
     /** Moves the selection with knob turns; doesn't press Select (that stays explicit). */
     async function moveMenuTo(menu, item) {
@@ -1008,9 +1022,29 @@
       show(display, !(info && info.inMenu));
       if (!menu) return;
       setText(menuTitleEl, menu.title);
+      const isInput = menu.input != null;
+      show(menuInputEl, isInput);
+      show(menuListControls, !isInput);
+      show(menuListEl, !isInput);
+      if (isInput) {
+        setText(menuNoteEl, '');
+        setText(inputValueEl, menu.value != null && menu.value !== '' ? menu.value : '–');
+        setText(inputHintEl, menu.input.hint != null ? menu.input.hint : '');
+        if (inputKeysSig !== menu.input.keys) {
+          inputKeysSig = menu.input.keys;
+          clear(inputPadEl);
+          for (const ch of menu.input.keys.split('')) {
+            const name = ch === '.' ? 'decimal' : ch;
+            inputPadEl.appendChild(button(ch, () => sendKey(name, false), 'key digit', { title: 'Type ' + ch }));
+          }
+        }
+        menuSig = '';
+        return;
+      }
       const sig = JSON.stringify([menu.loaded, menu.menuType, menu.value, menu.items]);
       if (sig === menuSig) return;
       menuSig = sig;
+      const keepScroll = menuListEl.scrollTop;
       clear(menuListEl);
       if (!menu.loaded) {
         setText(menuNoteEl, 'Reading the menu from the scanner…');
@@ -1022,12 +1056,22 @@
         let selectedEl = null;
         for (const item of menu.items) {
           const row = h('button', { type: 'button', class: 'menu-item' + (item.selected ? ' selected' : ''),
-            role: 'option', 'aria-selected': item.selected ? 'true' : 'false' }, item.name);
+            role: 'option', 'aria-selected': item.selected ? 'true' : 'false' },
+            h('span', { class: 'menu-item-name' }, item.name),
+            item.value != null ? h('span', { class: 'menu-item-value' + (/^on$/i.test(item.value) ? ' on' : /^off$/i.test(item.value) ? ' off' : '') }, item.value) : null);
           row.addEventListener('click', () => moveMenuTo(menu, item));
           if (item.selected) selectedEl = row;
           menuListEl.appendChild(row);
         }
-        if (selectedEl) selectedEl.scrollIntoView({ block: 'nearest' });
+        // Scroll only the list (scrollIntoView would also scroll the page, which made the
+        // whole screen jump on phones each time the selection moved).
+        menuListEl.scrollTop = keepScroll;
+        if (selectedEl) {
+          const top = selectedEl.offsetTop - menuListEl.offsetTop;
+          const bottom = top + selectedEl.offsetHeight;
+          if (top < menuListEl.scrollTop) menuListEl.scrollTop = top;
+          else if (bottom > menuListEl.scrollTop + menuListEl.clientHeight) menuListEl.scrollTop = bottom - menuListEl.clientHeight;
+        }
       }
     }
 

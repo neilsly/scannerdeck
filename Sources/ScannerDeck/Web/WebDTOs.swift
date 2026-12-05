@@ -131,6 +131,15 @@ struct MenuDTO: Encodable {
         var name: String
         var index: Int
         var selected: Bool
+        /// The item's own setting, e.g. "On"/"Off".
+        var value: String?
+    }
+
+    /// Number entry screens (Set Hour, Set Year…).
+    struct Input: Encodable {
+        var maxLength: Int?
+        var hint: String?
+        var keys: String
     }
 
     var title: String
@@ -138,13 +147,20 @@ struct MenuDTO: Encodable {
     var menuType: String?
     var value: String?
     var items: [Item]
+    var input: Input?
 
     init(title: String, status: MenuStatus?) {
         self.title = title
         loaded = status != nil
         menuType = status?.menuType
         value = status.map(\.value).flatMap { $0.isEmpty ? nil : $0 }
-        items = status.map { m in m.items.map { Item(name: $0.name, index: $0.index, selected: m.isSelected($0)) } } ?? []
+        items = status.map { m in m.items.map { Item(name: $0.name, index: $0.index, selected: m.isSelected($0), value: $0.value) } } ?? []
+        input = status.flatMap { m in
+            guard m.isInput else { return nil }
+            let keys = m.input?.enabledKeys ?? ""
+            return Input(maxLength: m.input?.maxLength, hint: m.input?.hint.isEmpty == false ? m.input?.hint : nil,
+                         keys: keys.isEmpty ? "0123456789" : keys)
+        }
     }
 }
 
