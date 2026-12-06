@@ -101,3 +101,12 @@ between calls, speech about −13 dBFS RMS with peaks near 0 dBFS at scanner vol
 - Real hardware: after the user builds, verify via `/api/audio` (level rises during
   calls), `/api/audio/live` (non-silent PCM), and new LIVE_ clips appearing for hits.
   Builds must be done by the user in Terminal (codesigning), never from Claude's shell.
+
+## Channel polarity (found on the real hardware)
+
+The CUBILUX Line IN delivers the scanner's voice with opposite polarity on L and R
+(correlation −0.96 during calls) and the hum identically on both (+1.00 between calls).
+Averaging the channels cancelled the voice by ~17 dB and kept the hum. `ChannelMixer`
+(automatic by default) decides from loud audio only and mixes L−R for such inputs: voice
+back to full level (−13 dBFS RMS at scanner volume 13) and hum −60 → −97 dBFS. The decision
+is remembered per device (`audio.detectedMix.<uid>`); Settings ▸ Audio ▸ Channels overrides it.

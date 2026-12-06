@@ -27,6 +27,9 @@ final class AudioStore: ObservableObject {
     static let recordKey = "audio.record"
     static let preRollKey = "audio.preRoll"
     static let postRollKey = "audio.postRoll"
+    static let channelMixKey = "audio.channelMix"
+    /// Last automatic channel decision per device: `audio.detectedMix.<uid>`.
+    static let detectedMixPrefix = "audio.detectedMix."
     static let preRollRange: ClosedRange<Double> = 0 ... 2
     static let postRollRange: ClosedRange<Double> = 0 ... 3
 
@@ -84,6 +87,18 @@ final class AudioStore: ObservableObject {
         didSet { defaults.set(postRoll, forKey: Self.postRollKey); scheduleRecorderRebuild() }
     }
 
+    /// How left and right become mono. Automatic detects inputs with opposite polarity.
+    @Published var channelMix: ChannelMix {
+        didSet {
+            guard channelMix != oldValue else { return }
+            defaults.set(channelMix.rawValue, forKey: Self.channelMixKey)
+            scheduleRestart("channel mix changed in settings")
+        }
+    }
+
+    /// What automatic mixing decided for the current device (nil before deciding).
+    @Published private(set) var detectedMix: ChannelMix?
+
     /// A call is being recorded right now (clip file open).
     @Published private(set) var isRecordingCall = false
     @Published private(set) var lastError: String?
@@ -123,6 +138,7 @@ final class AudioStore: ObservableObject {
         record = defaults.object(forKey: Self.recordKey) as? Bool ?? true
         preRoll = defaults.object(forKey: Self.preRollKey) as? Double ?? CallClipRecorder.Configuration().preRoll
         postRoll = defaults.object(forKey: Self.postRollKey) as? Double ?? CallClipRecorder.Configuration().postRoll
+        channelMix = defaults.string(forKey: Self.channelMixKey).flatMap(ChannelMix.init(rawValue:)) ?? .automatic
         permission = Self.currentPermission()
         monitor.onConfigurationChange = { [weak self] in self?.restartMonitor() }
     }
@@ -260,7 +276,22 @@ final class AudioStore: ObservableObject {
             return
         }
         let meter = meter
-        let pipeline = CapturePipeline(hub: hub) { level in
+        let mixKey = Self.detectedMixPrefix + dev.uid
+        let guess = defaults.string(forKey: mixKey).flatMap(ChannelMix.init(rawValue:))
+        detectedMix = guess
+        let mixer = ChannelMixer(mode: channelMix, initialGuess: guess)
+        mixer.onDetect = { [weak self] mix, correlation in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.detectedMix = mix
+                    self.defaults.set(mix.rawValue, forKey: mixKey)
+                    self.log(String(format: "Audio channels: correlation %+.2f during loud audio; mixing %@", correlation,
+                                    mix == .difference ? "L−R (the input's channels have opposite polarity)" : "L+R"))
+                }
+            }
+        }
+        let pipeline = CapturePipeline(hub: hub, mixer: mixer) { level in
             DispatchQueue.main.async { MainActor.assumeIsolated { meter.level = level } }
         }
         pipeline.recorder = recorder
@@ -298,6 +329,7 @@ final class AudioStore: ObservableObject {
         lastError = nil
         formatDescription = "\(Int(hardware.sampleRate)) Hz, \(hardware.channelCount) ch"
         log("Audio input started: \(dev.name) [\(dev.uid)] — device \(Self.describe(hardware)), tap \(Self.describe(output)); "
+            + "channels \(channelMix == .automatic ? "automatic (\(guess?.rawValue ?? "undecided"))" : channelMix.rawValue); "
             + "recording \(record ? "on" : "off"), live 16 kHz mono")
         updateMonitor()
     }
@@ -541,13 +573,15 @@ final class CapturePipeline: @unchecked Sendable {
     private var _monitor: MonitorBuffer?
 
     // Tap-thread state.
+    private let mixer: ChannelMixer
     private var resampler: AudioResampler?
     private var meter = AudioLevelMeter()
     private var sinceLevel: TimeInterval = 0
     private static let levelInterval: TimeInterval = 1.0 / 15
 
-    init(hub: LiveAudioHub, onLevel: @escaping @Sendable (AudioLevel) -> Void) {
+    init(hub: LiveAudioHub, mixer: ChannelMixer, onLevel: @escaping @Sendable (AudioLevel) -> Void) {
         self.hub = hub
+        self.mixer = mixer
         self.onLevel = onLevel
     }
 
@@ -569,8 +603,9 @@ final class CapturePipeline: @unchecked Sendable {
         guard frames > 0, channels > 0, rate > 0, let data = buffer.floatChannelData else { return }
         let date = Self.captureDate(when, frames: frames, rate: rate)
         let mono = format.isInterleaved
-            ? AudioDownmix.mono(interleaved: UnsafeBufferPointer(start: data[0], count: frames * channels), channels: channels)
-            : AudioDownmix.mono(planar: data, channels: channels, frames: frames)
+            ? mixer.mix(interleaved: UnsafeBufferPointer(start: data[0], count: frames * channels), channels: channels,
+                        sampleRate: rate)
+            : mixer.mix(planar: data, channels: channels, frames: frames, sampleRate: rate)
         let (recorder, monitor) = lock.withLock { (_recorder, _monitor) }
 
         monitor?.write(mono)

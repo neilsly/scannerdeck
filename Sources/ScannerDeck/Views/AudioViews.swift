@@ -146,6 +146,14 @@ struct AudioSettings: View {
     @EnvironmentObject private var audio: AudioStore
     @EnvironmentObject private var activity: ActivityStore
 
+    private var automaticMixLabel: String {
+        switch audio.detectedMix {
+        case .difference: return "Automatic (using Left − Right)"
+        case .sum: return "Automatic (using Left + Right)"
+        default: return "Automatic (decides during the first call)"
+        }
+    }
+
     var body: some View {
         ScrollView {
             Form {
@@ -169,6 +177,15 @@ struct AudioSettings: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                Picker("Channels", selection: $audio.channelMix) {
+                    Text(automaticMixLabel).tag(ChannelMix.automatic)
+                    Text("Left + Right").tag(ChannelMix.sum)
+                    Text("Left − Right (opposite polarity)").tag(ChannelMix.difference)
+                    Text("Left only").tag(ChannelMix.left)
+                    Text("Right only").tag(ChannelMix.right)
+                }
+                .help("Some line inputs carry the signal with opposite polarity on left and right. Mixing them as "
+                    + "L+R then cancels the voice and keeps any hum; L−R does the opposite. Automatic decides from calls.")
                 LevelMeterBar(meter: audio.meter, active: audio.isRunning)
                 AudioProblem()
 
