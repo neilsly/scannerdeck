@@ -127,7 +127,7 @@ extension WebAPI {
             return Self.badRequest("limit must be an integer from 1 to 5000.")
         }
         let matched = filteredHits(req.query["q"])
-        return .json(HitListDTO(total: scanner.hits.count, matched: matched.count, hits: matched.prefix(limit).map(HitDTO.init)))
+        return .json(HitListDTO(total: scanner.hits.count, matched: matched.count, hits: matched.prefix(limit).map { HitDTO($0, clips: clips) }))
     }
 
     func hitsCSV(_ req: HTTPRequest) -> HTTPResponse {

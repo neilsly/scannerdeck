@@ -1,9 +1,11 @@
+import AppKit
 import SwiftUI
 
 struct HitLogView: View {
     @EnvironmentObject private var scanner: ScannerController
     @State private var filter = ""
     @State private var selection = Set<HitRecord.ID>()
+    @StateObject private var player = ClipPlayer()
 
     private var rows: [HitRecord] {
         guard !filter.isEmpty else { return scanner.hits }
@@ -15,6 +17,20 @@ struct HitLogView: View {
 
     var body: some View {
         Table(rows, selection: $selection) {
+            TableColumn("") { h in
+                if let clip = h.clip {
+                    let key = h.id.uuidString
+                    Button { player.toggle(key, clips: [clip]) } label: {
+                        Image(systemName: player.playingKey == key ? "stop.circle.fill" : "play.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(player.playingKey == key ? "Stop" : "Play the recording of this call")
+                    .contextMenu {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([clip]) }
+                    }
+                }
+            }
+            .width(24)
             TableColumn("Time") { h in Text(h.start.formatted(date: .omitted, time: .standard)).monospacedDigit() }
                 .width(min: 80, ideal: 90)
             TableColumn("Dur") { h in Text(String(format: "%.1fs", h.duration)).monospacedDigit() }
@@ -28,6 +44,7 @@ struct HitLogView: View {
             TableColumn("Site", value: \.site)
         }
         .searchable(text: $filter, prompt: "Filter hits")
+        .onDisappear { player.stop() }
         .navigationTitle("Hit Log")
         .navigationSubtitle("\(scanner.hits.count) transmissions")
         .toolbar {

@@ -31,6 +31,8 @@ final class ActivityStore: ObservableObject {
     /// `~/Library/Application Support/ScannerDeck/clips`, where imported clips are copied.
     let clipsRoot: URL?
     private var resummarize: Task<Void, Never>?
+    /// Safe folder names → real system/site names of live clips added this session.
+    private var liveClipNames: [String: (String, String)] = [:]
 
     init() {
         let url = try? ActivityLogFile.defaultURL()
@@ -125,6 +127,19 @@ final class ActivityStore: ObservableObject {
         clipIndex["\(system)|\(site)|\(tgid)"] ?? []
     }
 
+    /// Adds one new clip file (a live recording) to the clip index without rescanning the
+    /// disk. `tgid` is the normalised talkgroup (digits). Works for a site that has no calls
+    /// in the history yet: the names are remembered for later rebuilds.
+    func addClip(_ url: URL, system: String, site: String, tgid: String) {
+        liveClipNames["\(ClipPaths.safeName(system))/\(ClipPaths.safeName(site))"] = (system, site)
+        let key = "\(system)|\(site)|\(tgid)"
+        var list = clipIndex[key] ?? []
+        guard !list.contains(url) else { return }
+        list.append(url)
+        list.sort { (DiscoveryLog.clipTime($0) ?? .distantPast) < (DiscoveryLog.clipTime($1) ?? .distantPast) }
+        clipIndex[key] = list
+    }
+
     /// `clips/<system>/<site>/<tgid>/<run>_<file>.wav`
     nonisolated private static func copyClips(_ run: DiscoveryRun, to dest: URL) -> Int {
         let fm = FileManager.default
@@ -142,28 +157,24 @@ final class ActivityStore: ObservableObject {
     }
 
     private func clipDirectory(system: String, site: String?) -> URL? {
-        guard var dir = clipsRoot else { return nil }
-        dir.appendPathComponent(Self.safeName(system), isDirectory: true)
-        if let site { dir.appendPathComponent(Self.safeName(site), isDirectory: true) }
-        return dir
-    }
-
-    private static func safeName(_ s: String) -> String {
-        let cleaned = s.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-        return cleaned.isEmpty ? "_" : cleaned
+        guard let clipsRoot else { return nil }
+        return ClipPaths.directory(clipsRoot: clipsRoot, system: system, site: site)
     }
 
     /// Rebuilds the clip lookup from disk, mapping folder names back to the history's system/site names.
     private func rebuildClipIndex() {
         guard let root = clipsRoot else { return }
-        var names: [String: (String, String)] = [:]
-        for c in calls { names["\(Self.safeName(c.system))/\(Self.safeName(c.site))"] = (c.system, c.site) }
+        var names = liveClipNames
+        for c in calls { names["\(ClipPaths.safeName(c.system))/\(ClipPaths.safeName(c.site))"] = (c.system, c.site) }
         let fm = FileManager.default
         func children(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: nil)) ?? [] }
         var index: [String: [URL]] = [:]
         for sys in children(root) {
             for site in children(sys) {
-                guard let (system, siteName) = names["\(sys.lastPathComponent)/\(site.lastPathComponent)"] else { continue }
+                // Folders of sites with no logged calls (live clips recorded while activity
+                // logging was off) fall back to their folder names.
+                let (system, siteName) = names["\(sys.lastPathComponent)/\(site.lastPathComponent)"]
+                    ?? (sys.lastPathComponent, site.lastPathComponent)
                 for tg in children(site) {
                     let wavs = children(tg).filter { $0.pathExtension.lowercased() == "wav" }
                         .sorted { (DiscoveryLog.clipTime($0) ?? .distantPast) < (DiscoveryLog.clipTime($1) ?? .distantPast) }

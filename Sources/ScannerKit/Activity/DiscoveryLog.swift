@@ -199,8 +199,10 @@ public enum DiscoveryLog {
     }
 
     /// Time from a clip filename such as `56-19-01_04-12-2026.wav` (seconds-minutes-hours_day-month-year).
+    /// A trailing collision suffix (`LIVE_56-19-01_04-12-2026_2.wav`) is ignored.
     public static func clipTime(_ url: URL, timeZone: TimeZone = .current) -> Date? {
-        let parts = url.deletingPathExtension().lastPathComponent.split(whereSeparator: { $0 == "-" || $0 == "_" }).compactMap { Int($0) }
+        var parts = url.deletingPathExtension().lastPathComponent.split(whereSeparator: { $0 == "-" || $0 == "_" }).compactMap { Int($0) }
+        if parts.count == 7 { parts.removeLast() }
         guard parts.count == 6 else { return nil }
         var c = DateComponents()
         c.second = parts[0]; c.minute = parts[1]; c.hour = parts[2]

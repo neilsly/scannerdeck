@@ -11,6 +11,8 @@ struct SettingsView: View {
                 .tabItem { Label("RadioReference", systemImage: "globe") }
             ScannerSettings()
                 .tabItem { Label("Scanner", systemImage: "dot.radiowaves.left.and.right") }
+            AudioSettings()
+                .tabItem { Label("Audio", systemImage: "waveform") }
             WebAccessSettings()
                 .tabItem { Label("Web Access", systemImage: "network") }
         }

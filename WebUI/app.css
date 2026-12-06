@@ -411,6 +411,61 @@ input[type="range"]:disabled { opacity: 0.4; }
 
 .about { text-align: center; font-size: 12px; color: var(--fg-3); padding: 8px; }
 
+/* Live audio card */
+.audio-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.audio-card .card-title { margin-bottom: 0; min-height: 22px; }
+.audio-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.listen-btn { min-width: 112px; }
+.listen-btn.active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.audio-state { flex: 1 1 160px; min-width: 0; font-size: 13px; color: var(--fg-2); overflow-wrap: anywhere; }
+.audio-state.ok { color: var(--green); font-weight: 600; }
+.audio-state.ok::before { content: "● "; }
+.audio-state.warn { color: var(--orange); }
+.audio-state.error { color: var(--red); }
+.audio-notice {
+  font-size: 13px; padding: 8px 10px; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--orange) 12%, transparent); border: 0.5px solid color-mix(in srgb, var(--orange) 35%, transparent);
+}
+.audio-notice.error { background: color-mix(in srgb, var(--red) 10%, transparent); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.meter-row { display: grid; grid-template-columns: minmax(0, 1fr) 52px; align-items: center; gap: 10px; }
+.meter {
+  position: relative; height: 10px; border-radius: 5px; overflow: hidden;
+  background: linear-gradient(90deg, var(--green) 0%, var(--green) 66%, #e0b000 80%, var(--orange) 90%, var(--red) 100%);
+}
+.meter-mask {
+  position: absolute; top: 0; right: -1px; bottom: 0; width: 100%;
+  background: var(--bg-sunken); transition: width 0.08s linear;
+}
+.meter.idle { opacity: 0.6; }
+.meter-peak { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -2px; background: var(--fg-2); }
+.meter-val { font-size: 12px; color: var(--fg-2); text-align: right; }
+.audio-card.listening .meter-mask { transition: none; }
+.audio-card .level-row { min-height: 36px; }
+.audio-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.audio-device { font-size: 12px; color: var(--fg-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rec-call {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--red); font-weight: 700; text-transform: none; letter-spacing: 0; font-size: 12px;
+}
+.rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); animation: rec-pulse 1.2s ease-in-out infinite; }
+@keyframes rec-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .rec-dot { animation: none; } }
+
+.audio-chip {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 10px;
+  border-radius: 15px; border: 0.5px solid var(--accent); background: var(--accent-soft); color: var(--accent);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+  -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+}
+.audio-chip .ico { width: 14px; height: 14px; vertical-align: 0; }
+.audio-chip .audio-chip-stop { width: 10px; height: 10px; opacity: 0.8; }
+.audio-chip.warn { border-color: var(--orange); color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent); }
+
+.clip-btn.hit-clip { width: 24px; height: 24px; margin-right: 6px; vertical-align: middle; }
+.clip-btn.hit-clip .ico { width: 11px; height: 11px; }
+.r-chan .hit-clip { width: 18px; height: 18px; margin: -2px 5px -2px 0; vertical-align: -4px; }
+.r-chan .hit-clip .ico { width: 9px; height: 9px; }
+
 /* ---------- Activity ---------- */
 
 .pickers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -633,6 +688,13 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
   .disp-system { font-size: 17px; }
 
   .recent-row { grid-template-columns: 74px minmax(0, 1fr) auto 34px; }
+  .audio-chip { margin-left: auto; min-height: 32px; }
+  .audio-chip + .link-state { margin-left: 0; }
+  .audio-chip .audio-chip-label { display: none; }
+  .listen-btn { flex: 1 1 auto; }
+  .audio-state { flex-basis: 100%; }
+  .hits-table .clip-btn.hit-clip { width: 32px; height: 32px; }
+  .r-chan .hit-clip { width: 24px; height: 24px; margin: -4px 6px -4px 0; vertical-align: -6px; }
   .recent-row .r-dept { display: none; }
 
   .pickers { grid-template-columns: minmax(0, 1fr); }

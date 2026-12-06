@@ -64,6 +64,7 @@
     sd: 'M5 1.5h6.5L13 3v11.5H3v-11zM6 3v2.5h1V3zm2 0v2.5h1V3zm2 0v2.5h1V3z',
     trash: 'M6 2h4v1h3v1.5H3V3h3zM4 5.5h8l-.7 9H4.7z',
     download: 'M7.25 2h1.5v6.2l2.2-2.2 1 1L8 11 4.05 7l1-1 2.2 2.2zM3 12.5h10V14H3z',
+    speaker: 'M1.5 6h3L8.5 2.5v11L4.5 10h-3zM10.4 5.2a3.8 3.8 0 0 1 0 5.6l-1-1.1a2.3 2.3 0 0 0 0-3.4zM12.2 3.2a6.6 6.6 0 0 1 0 9.6l-1-1.1a5.1 5.1 0 0 0 0-7.4z',
   };
 
   function icon(name, cls) {
@@ -200,6 +201,7 @@
     activity: null,         // ActivityOverview
     discovery: null,        // DiscoveryState
     favoritesMeta: null,    // { loaded, isDirty, directory }
+    audio: null,            // AudioStatus (GET /api/audio, SSE audio); { unsupported: true } on older apps
   };
 
   function serverNow() { return Date.now() + S.clockOffset; }
@@ -431,6 +433,7 @@
     activity: applyActivity,
     discovery: applyDiscovery,
     favorites: d => { S.favoritesMeta = d; emit('favorites', d); },
+    audio: d => applyAudio(d),
   };
 
   const Link = {
@@ -558,6 +561,7 @@
         every(2000, () => (Router.name === 'console' ? loadConsole() : null), 'console');
         every(5000, () => (Router.name === 'discovery' ? loadDiscovery() : null), 'discovery');
         every(10000, () => (Router.name === 'activity' ? loadActivity() : null), 'activity');
+        every(1000, () => (Router.name === 'live' && !(S.audio && S.audio.unsupported) ? loadAudio() : null), 'audio');
         if (!S.hitsLoaded) attempt(loadHits());
         if (Router.view && Router.view.refresh) Router.view.refresh();
       }
@@ -597,6 +601,7 @@
     attempt(loadHits());
     attempt(loadConsole());
     attempt(loadDiscovery());
+    attempt(loadAudio());
     if (Router.view && Router.view.refresh) Router.view.refresh();
   }
 
@@ -621,6 +626,7 @@
       if (this.showing) return;
       this.showing = true;
       Link.stop();
+      if (LiveAudio.want) LiveAudio.stop();
       Link.setMode('auth');
       const overlay = document.getElementById('auth');
       setText(document.getElementById('auth-message'),
@@ -844,6 +850,595 @@
     if (!data) return;
     Player.playQueue(data.clips, key, data.name || name);
   }
+
+  // ---------------------------------------------------------------------------
+  // Live audio: GET /api/audio/live is raw PCM16LE mono 16 kHz (chunked, endless). It is read
+  // with fetch() + ReadableStream and played through Web Audio: each ~50 ms of samples becomes
+  // an AudioBufferSourceNode scheduled back to back, ~0.4 s ahead (the jitter buffer).
+  // ---------------------------------------------------------------------------
+
+  const AUDIO_RATE = 16000;
+  const AUDIO_TARGET = 0.4;      // seconds queued ahead of the output (jitter buffer)
+  const AUDIO_MAX = 1.2;         // more than this queued (clock drift, a burst after a stall): drop to AUDIO_TARGET
+  const AUDIO_MIN_CHUNK = 800;   // samples per scheduled buffer (50 ms)
+  const AUDIO_STALL_MS = 4000;   // no bytes for this long: reconnect
+  const DB_FLOOR = -120;
+
+  /** Runs fn, swallowing a throw or a rejected promise (stream cancel after abort rejects). */
+  function quietly(fn) {
+    try { const p = fn(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+  }
+
+  function toDb(x) { return x > 0 ? Math.max(DB_FLOOR, 20 * Math.log10(x)) : DB_FLOOR; }
+
+  const LiveAudio = {
+    want: false,           // the user asked to listen
+    state: 'idle',         // idle | connecting | buffering | playing | waiting | suspended | error
+    message: '',
+    ctx: null,
+    gain: null,
+    native16k: true,       // AudioContext.createBuffer accepts 16 kHz
+    abort: null,
+    gen: 0,                // bumps on every connect/stop; stale readers check it
+    carry: -1,             // odd byte left over from the previous chunk
+    pending: [],
+    pendingLen: 0,
+    nextTime: 0,           // AudioContext time where the next buffer starts (0 = not started)
+    playStart: 0,          // AudioContext time the current run of buffers starts playing
+    dropping: false,
+    resampleCarry: null,   // last sample of the previous buffer (fallback resampler)
+    retryTimer: null,
+    retryDelay: 0,
+    retryAt: 0,
+    stallTimer: null,
+    lastData: 0,
+    connectedAt: 0,
+    volume: Math.min(1, Math.max(0, Number(store.get('audio.volume', 0.8)) || 0)),
+    level: { rms: DB_FLOOR, peak: DB_FLOOR, at: 0 },
+    stats: {
+      connects: 0, reconnects: 0, bytes: 0, chunks: 0, oddChunks: 0, scheduledSamples: 0, buffers: 0,
+      underruns: 0, drops: 0, droppedSamples: 0, errors: 0, lastError: '', firstAudioMs: null,
+    },
+    startedAt: 0,
+
+    /** Call synchronously from a tap/click: creates/resumes the AudioContext inside the gesture (iOS). */
+    start() {
+      if (!this.ensureContext()) return;
+      this.want = true;
+      this.retryDelay = 0;
+      this.startedAt = performance.now();
+      this.stats.firstAudioMs = null;
+      this.connect();
+    },
+
+    stop() {
+      this.want = false;
+      this.gen += 1;
+      if (this.abort) { try { this.abort.abort(); } catch (e) { /* ignore */ } }
+      this.abort = null;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      clearInterval(this.stallTimer);
+      this.stallTimer = null;
+      this.resetBuffer();
+      if (this.ctx) {
+        // Silence whatever is still scheduled: drop the old gain node, make a fresh one.
+        try { this.gain.disconnect(); } catch (e) { /* ignore */ }
+        this.makeGain();
+        if (this.ctx.state === 'running') { const p = this.ctx.suspend(); if (p && p.catch) p.catch(() => {}); }
+      }
+      this.level = { rms: DB_FLOOR, peak: DB_FLOOR, at: 0 };
+      this.setState('idle', '');
+    },
+
+    ensureContext() {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { this.setState('error', 'This browser can’t play live audio.'); return false; }
+      // iOS 17+: play even with the ring/silent switch on, like a media app.
+      try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ }
+      if (!this.ctx) {
+        try { this.ctx = new AC({ latencyHint: 'interactive' }); } catch (e) {
+          try { this.ctx = new AC(); } catch (e2) { this.setState('error', 'Couldn’t start audio playback in this browser.'); return false; }
+        }
+        try { this.ctx.createBuffer(1, 1, AUDIO_RATE); this.native16k = true; } catch (e) { this.native16k = false; }
+        this.makeGain();
+        this.ctx.addEventListener('statechange', () => this.onContextState());
+      }
+      // Resume and play one silent sample inside the gesture; older iOS needs both.
+      try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+      try {
+        const b = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+        const src = this.ctx.createBufferSource();
+        src.buffer = b;
+        src.connect(this.ctx.destination);
+        src.start(0);
+      } catch (e) { /* ignore */ }
+      return true;
+    },
+
+    makeGain() {
+      this.gain = this.ctx.createGain();
+      this.gain.gain.value = this.volume;
+      this.gain.connect(this.ctx.destination);
+    },
+
+    setVolume(v) {
+      this.volume = Math.min(1, Math.max(0, v));
+      store.set('audio.volume', this.volume);
+      if (this.gain) {
+        try { this.gain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02); } catch (e) { this.gain.gain.value = this.volume; }
+      }
+    },
+
+    onContextState() {
+      if (!this.want) return;
+      const st = this.ctx.state;
+      if (st === 'running') {
+        if (this.state === 'suspended') { this.nextTime = 0; this.setState('buffering', ''); }
+      } else {
+        // 'suspended' (backgrounded, or no gesture yet) or 'interrupted' (iOS call, Siri…).
+        this.nextTime = 0;
+        this.setState('suspended', 'Paused by the browser. Tap Listen to resume.');
+      }
+    },
+
+    /** Tries to resume after the page comes back (allowed once the user has tapped before). */
+    wake() {
+      if (!this.want || !this.ctx || this.ctx.state === 'running') return;
+      try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+    },
+
+    resetBuffer() {
+      this.carry = -1;
+      this.pending = [];
+      this.pendingLen = 0;
+      this.nextTime = 0;
+      this.dropping = false;
+      this.resampleCarry = null;
+    },
+
+    async connect() {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      clearInterval(this.stallTimer);
+      this.stallTimer = null;
+      if (!this.want) return;
+      const gen = ++this.gen;
+      if (this.abort) { try { this.abort.abort(); } catch (e) { /* ignore */ } }
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;
+      this.abort = ac;
+      this.resetBuffer();
+      if (this.stats.connects > 0) this.stats.reconnects += 1;
+      this.stats.connects += 1;
+      this.setState('connecting', '');
+      let res;
+      try {
+        res = await fetch('/api/audio/live', {
+          credentials: 'same-origin', cache: 'no-store', signal: ac ? ac.signal : undefined,
+          headers: { Accept: 'audio/L16, application/json' },
+        });
+      } catch (e) {
+        if (gen === this.gen) this.failed('network', DEFAULT_MESSAGES[0], 0);
+        return;
+      }
+      if (gen !== this.gen) { if (res.body) quietly(() => res.body.cancel()); return; }
+      if (!res.ok) {
+        let msg = null;
+        let code = null;
+        try { const j = await res.json(); if (j && j.error) { msg = j.error.message; code = j.error.code; } } catch (e) { /* not JSON */ }
+        if (gen !== this.gen) return;
+        if (res.status === 401) { this.stop(); Auth.required(msg); return; }
+        if (res.status === 404) { this.want = false; this.setState('error', 'This version of ScannerDeck has no live audio.'); return; }
+        this.failed(code || 'http_' + res.status, msg || DEFAULT_MESSAGES[res.status] || 'Live audio failed (' + res.status + ').', res.status);
+        return;
+      }
+      if (!res.body || typeof res.body.getReader !== 'function') {
+        this.want = false;
+        this.setState('error', 'This browser can’t stream live audio.');
+        return;
+      }
+      const reader = res.body.getReader();
+      this.lastData = performance.now();
+      this.connectedAt = this.lastData;
+      this.setState('buffering', '');
+      this.stallTimer = setInterval(() => {
+        if (gen !== this.gen) return;
+        if (performance.now() - this.lastData > AUDIO_STALL_MS) {
+          if (ac) { try { ac.abort(); } catch (e) { /* ignore */ } }
+          quietly(() => reader.cancel());
+          this.failed('stalled', 'No audio is arriving.', 0);
+        }
+      }, 1000);
+      try {
+        for (;;) {
+          const r = await reader.read();
+          if (gen !== this.gen) { quietly(() => reader.cancel()); return; }
+          if (r.done) break;
+          if (r.value && r.value.byteLength) this.onBytes(r.value);
+        }
+      } catch (e) {
+        if (gen !== this.gen) return;
+        this.failed('network', 'The audio connection dropped.', 0);
+        return;
+      }
+      if (gen === this.gen) this.failed('ended', 'The audio stream ended.', 0);
+    },
+
+    /** Schedules a reconnect with backoff (0.5 s doubling to 10 s; slower when audio isn't running). */
+    failed(code, message, status) {
+      clearInterval(this.stallTimer);
+      this.stallTimer = null;
+      this.gen += 1; // ignore the old reader from here on
+      if (this.abort) { try { this.abort.abort(); } catch (e) { /* ignore */ } this.abort = null; }
+      this.stats.errors += 1;
+      this.stats.lastError = code + ': ' + message;
+      if (!this.want) return;
+      const base = status === 409 || status === 503 ? 3000 : 500;
+      this.retryDelay = Math.min(10000, Math.max(base, this.retryDelay * 2));
+      this.retryAt = Date.now() + this.retryDelay;
+      this.setState('waiting', message);
+      this.retryTimer = setTimeout(() => this.connect(), this.retryDelay);
+    },
+
+    onBytes(u8) {
+      const now = performance.now();
+      this.lastData = now;
+      if (now - this.connectedAt > 5000) this.retryDelay = 0; // healthy again: reset the backoff
+      this.stats.bytes += u8.byteLength;
+      this.stats.chunks += 1;
+      let bytes = u8;
+      if (this.carry >= 0) {
+        const merged = new Uint8Array(u8.byteLength + 1);
+        merged[0] = this.carry;
+        merged.set(u8, 1);
+        bytes = merged;
+        this.carry = -1;
+      }
+      if (bytes.byteLength & 1) {
+        this.stats.oddChunks += 1;
+        this.carry = bytes[bytes.byteLength - 1];
+      }
+      const n = bytes.byteLength >> 1;
+      if (!n) return;
+      const out = new Float32Array(n);
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, n * 2);
+      let sum = 0;
+      let peak = 0;
+      for (let i = 0; i < n; i++) {
+        const v = dv.getInt16(i * 2, true) / 32768;
+        out[i] = v;
+        sum += v * v;
+        const a = v < 0 ? -v : v;
+        if (a > peak) peak = a;
+      }
+      this.meter(toDb(Math.sqrt(sum / n)), toDb(peak));
+      this.pending.push(out);
+      this.pendingLen += n;
+      if (this.pendingLen >= AUDIO_MIN_CHUNK) this.flush();
+    },
+
+    /** Local meter while listening: fast attack, ~300 ms release, peak hold ~1 s. */
+    meter(rms, peak) {
+      const L = this.level;
+      const t = performance.now();
+      const dt = L.at ? Math.min(1, (t - L.at) / 1000) : 1;
+      L.rms = rms >= L.rms ? rms : Math.max(rms, L.rms - 100 * dt); // release ~100 dB/s
+      if (peak >= L.peak || t - (L.peakAt || 0) > 1000) { L.peak = peak; L.peakAt = t; }
+      L.at = t;
+    },
+
+    flush() {
+      const len = this.pendingLen;
+      let data;
+      if (this.pending.length === 1) data = this.pending[0];
+      else {
+        data = new Float32Array(len);
+        let o = 0;
+        for (const p of this.pending) { data.set(p, o); o += p.length; }
+      }
+      this.pending = [];
+      this.pendingLen = 0;
+      const ctx = this.ctx;
+      if (!ctx || ctx.state !== 'running') {
+        this.stats.drops += 1;
+        this.stats.droppedSamples += len;
+        return;
+      }
+      const now = ctx.currentTime;
+      const ahead = this.nextTime - now;
+      if (this.nextTime === 0 || ahead < 0.02) {
+        // Start, or an underrun: queue up a fresh jitter buffer.
+        if (this.nextTime !== 0) this.stats.underruns += 1;
+        this.nextTime = now + AUDIO_TARGET;
+        this.playStart = this.nextTime;
+        this.resampleCarry = null;
+        this.dropping = false;
+        if (this.state !== 'buffering') this.setState('buffering', '');
+      } else if (ahead > AUDIO_MAX) {
+        this.dropping = true;
+      }
+      if (this.dropping) {
+        if (ahead > AUDIO_TARGET) {
+          this.stats.drops += 1;
+          this.stats.droppedSamples += len;
+          return;
+        }
+        this.dropping = false;
+      }
+      let buf;
+      try {
+        buf = this.native16k ? this.bufferNative(data) : this.bufferResampled(data);
+      } catch (e) {
+        this.native16k = false;
+        buf = this.bufferResampled(data);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.gain);
+      src.start(this.nextTime);
+      this.nextTime += len / AUDIO_RATE;
+      this.stats.buffers += 1;
+      this.stats.scheduledSamples += len;
+      if (this.stats.firstAudioMs == null) this.stats.firstAudioMs = Math.round(performance.now() - this.startedAt + AUDIO_TARGET * 1000);
+    },
+
+    bufferNative(data) {
+      const buf = this.ctx.createBuffer(1, data.length, AUDIO_RATE);
+      if (buf.copyToChannel) buf.copyToChannel(data, 0); else buf.getChannelData(0).set(data);
+      return buf;
+    },
+
+    /** Linear interpolation to the context rate, for browsers that refuse 16 kHz buffers. */
+    bufferResampled(data) {
+      const rate = this.ctx.sampleRate;
+      const ratio = AUDIO_RATE / rate;
+      const outLen = Math.max(1, Math.round(data.length / ratio));
+      const buf = this.ctx.createBuffer(1, outLen, rate);
+      const ch = buf.getChannelData(0);
+      const prev = this.resampleCarry == null ? data[0] : this.resampleCarry;
+      for (let i = 0; i < outLen; i++) {
+        const x = i * ratio - 1; // one sample of delay so the previous buffer's tail joins smoothly
+        const i0 = Math.floor(x);
+        const f = x - i0;
+        const a = i0 < 0 ? prev : data[i0];
+        const b = i0 + 1 < data.length ? data[i0 + 1] : data[data.length - 1];
+        ch[i] = a + (b - a) * f;
+      }
+      this.resampleCarry = data[data.length - 1];
+      return buf;
+    },
+
+    /** Seconds of audio queued ahead of the output. */
+    queued() {
+      if (!this.ctx || !this.nextTime) return 0;
+      return Math.max(0, this.nextTime - this.ctx.currentTime);
+    },
+
+    /** Approximate delay from the stream to the speaker. */
+    latency() {
+      if (!this.ctx) return 0;
+      return this.queued() + (this.ctx.baseLatency || 0) + (this.ctx.outputLatency || 0);
+    },
+
+    setState(state, message) {
+      this.state = state;
+      this.message = message || '';
+      emit('live_audio');
+    },
+
+    /** For tests and troubleshooting: window.scannerDeckAudioDebug(). */
+    debug() {
+      return Object.assign({
+        state: this.state, want: this.want, message: this.message,
+        contextState: this.ctx ? this.ctx.state : null, contextRate: this.ctx ? this.ctx.sampleRate : null,
+        native16k: this.native16k, queuedMs: Math.round(this.queued() * 1000), latencyMs: Math.round(this.latency() * 1000),
+        levelRms: Math.round(this.level.rms * 10) / 10, levelPeak: Math.round(this.level.peak * 10) / 10,
+        volume: this.volume, retryDelay: this.retryDelay,
+      }, this.stats);
+    },
+  };
+  window.scannerDeckAudioDebug = () => LiveAudio.debug();
+
+  // While buffering, flip to 'playing' once the first scheduled audio reaches the output.
+  setInterval(() => {
+    const A = LiveAudio;
+    if (A.want && A.state === 'buffering' && A.ctx && A.nextTime && A.ctx.currentTime >= A.playStart) A.setState('playing', '');
+  }, 100);
+
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) LiveAudio.wake(); });
+
+  /** Server-side audio status (GET /api/audio, SSE `audio`). null = not loaded, { unsupported: true } = old app. */
+  function applyAudio(a) {
+    if (!a) return;
+    S.audio = a;
+    emit('audio', a);
+  }
+
+  async function loadAudio() {
+    try {
+      applyAudio(await api('/api/audio'));
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) applyAudio({ unsupported: true });
+      else throw e;
+    }
+  }
+
+  /** Plays a hit's clip (hit.clipURL) in the shared player, or stops it. Call from a tap. */
+  function toggleHitClip(hit) {
+    const key = 'hit:' + hit.id;
+    if (Player.isKey(key)) { Player.stop(); return; }
+    Player.playQueue([{ id: 'hit-' + hit.id, url: hit.clipURL, time: hit.start, durationSeconds: hit.durationSeconds }], key,
+      hit.channel || (hit.tgid ? 'TGID ' + hit.tgid : hit.frequency) || 'Call');
+  }
+
+  function hitClipButton(hit) {
+    if (!hit.clipURL) return null;
+    const playing = Player.isKey('hit:' + hit.id);
+    return h('button', {
+      type: 'button', class: 'clip-btn hit-clip' + (playing ? ' playing' : ''), 'data-key': 'hit:' + hit.id,
+      title: playing ? 'Stop' : 'Play recording', 'aria-label': playing ? 'Stop recording' : 'Play recording',
+      onclick: ev => { ev.stopPropagation(); toggleHitClip(hit); },
+    }, icon(playing ? 'stop' : 'play'));
+  }
+
+  function refreshHitClipButtons(root) {
+    for (const b of root.querySelectorAll('.hit-clip')) {
+      const playing = Player.isKey(b.dataset.key);
+      if (b.classList.contains('playing') === playing) continue;
+      b.classList.toggle('playing', playing);
+      clear(b).appendChild(icon(playing ? 'stop' : 'play'));
+      b.title = playing ? 'Stop' : 'Play recording';
+      b.setAttribute('aria-label', playing ? 'Stop recording' : 'Play recording');
+    }
+  }
+
+  /** dBFS → 0…1 on the meter's −60…0 dB scale. */
+  function meterFraction(db) { return Math.min(1, Math.max(0, (Number(db) + 60) / 60)); }
+
+  /** The Live page's audio card: Listen, volume, level meter, Record calls, recording indicator. */
+  function AudioCard() {
+    const listenBtn = h('button', {
+      type: 'button', class: 'btn primary listen-btn',
+      onclick: () => { if (LiveAudio.want) LiveAudio.stop(); else LiveAudio.start(); },
+    });
+    const stateEl = h('span', { class: 'audio-state', role: 'status' });
+    const recCall = h('span', { class: 'rec-call', hidden: true, title: 'A call is being recorded' },
+      h('span', { class: 'rec-dot', 'aria-hidden': 'true' }), 'Recording call');
+    const deviceEl = h('span', { class: 'audio-device' });
+    const mask = h('div', { class: 'meter-mask' });
+    const peakEl = h('div', { class: 'meter-peak' });
+    const meterEl = h('div', { class: 'meter', role: 'meter', 'aria-label': 'Audio level', 'aria-valuemin': '-60', 'aria-valuemax': '0' },
+      mask, peakEl);
+    const meterVal = h('span', { class: 'meter-val mono' });
+    const vol = h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.round(LiveAudio.volume * 100), 'aria-label': 'Listening volume' });
+    const volOut = h('output', { class: 'level-val' }, String(Math.round(LiveAudio.volume * 100)));
+    vol.addEventListener('input', () => { LiveAudio.setVolume(Number(vol.value) / 100); setText(volOut, vol.value); });
+    const recToggle = h('input', { type: 'checkbox', class: 'switch', 'aria-label': 'Record calls' });
+    recToggle.addEventListener('change', async () => {
+      const want = recToggle.checked;
+      recToggle.disabled = true;
+      const r = await attempt(post('/api/audio/record', { enabled: want }), 'Recording');
+      recToggle.disabled = false;
+      if (r && r.permission !== undefined) applyAudio(r);
+      else if (r === undefined) recToggle.checked = !want;
+      else attempt(loadAudio());
+    });
+    const notice = h('div', { class: 'audio-notice', hidden: true });
+    const card = h('section', { class: 'card audio-card', 'aria-label': 'Scanner audio', hidden: true },
+      h('div', { class: 'card-title' }, h('span', null, 'Scanner Audio'), recCall),
+      notice,
+      h('div', { class: 'audio-row' }, listenBtn, stateEl),
+      h('div', { class: 'meter-row' }, meterEl, meterVal),
+      h('label', { class: 'level-row' }, h('span', { class: 'level-label' }, 'Listen'), vol, volOut),
+      h('div', { class: 'audio-foot' }, h('label', { class: 'toggle' }, recToggle, 'Record calls'), deviceEl));
+
+    let raf = 0;
+    let shown = { rms: null, peak: null };
+
+    function serverNotice(a) {
+      if (!a) return null;
+      if (a.available === false) return ['No audio input. Connect the scanner’s headphone output to the Mac (e.g. a USB audio interface) and choose it in ScannerDeck ▸ Settings ▸ Audio.', 'warn'];
+      if (a.permission === 'denied' || a.permission === 'restricted') {
+        return ['ScannerDeck isn’t allowed to use the audio input. On the Mac, allow ScannerDeck in System Settings ▸ Privacy & Security ▸ Microphone.', 'error'];
+      }
+      if (a.permission === 'undetermined') return ['Open ScannerDeck on the Mac and allow audio input to listen here.', 'warn'];
+      if (!a.running) return ['Audio capture isn’t running in ScannerDeck' + (a.error ? ': ' + a.error : '.'), 'warn'];
+      return null;
+    }
+
+    function render() {
+      const a = S.audio;
+      show(card, !(a && a.unsupported));
+      if (a && a.unsupported) return;
+      const want = LiveAudio.want;
+      clear(listenBtn);
+      appendKids(listenBtn, [icon(want ? 'stop' : 'speaker'), want ? 'Stop' : 'Listen']);
+      listenBtn.classList.toggle('primary', !want);
+      listenBtn.classList.toggle('active', want);
+      listenBtn.setAttribute('aria-pressed', want ? 'true' : 'false');
+      const n = serverNotice(a);
+      listenBtn.disabled = !want && !!(a && (a.available === false || !a.running));
+      show(notice, !!n);
+      if (n) { setText(notice, n[0]); notice.className = 'audio-notice ' + n[1]; }
+
+      let text = '';
+      let cls = '';
+      switch (LiveAudio.state) {
+        case 'connecting': text = 'Connecting…'; break;
+        case 'buffering': text = 'Buffering…'; break;
+        case 'playing': text = 'Live'; cls = 'ok'; break;
+        case 'waiting': {
+          const left = Math.max(0, Math.ceil((LiveAudio.retryAt - Date.now()) / 1000));
+          text = LiveAudio.message + (left > 0 ? ' Retrying in ' + left + ' s…' : ' Retrying…');
+          cls = 'warn';
+          break;
+        }
+        case 'suspended': text = LiveAudio.message; cls = 'warn'; break;
+        case 'error': text = LiveAudio.message; cls = 'error'; break;
+        default:
+          text = a && a.running ? (a.listeners ? plural(a.listeners, 'listener') + ' on the web' : 'Tap Listen to hear the scanner here.') : '';
+      }
+      setText(stateEl, text);
+      stateEl.className = 'audio-state ' + cls;
+      recToggle.checked = !!(a && a.recording);
+      recToggle.disabled = !a || a.available === false;
+      show(recCall, !!(a && a.recording && a.recordingCall));
+      setText(deviceEl, a && a.device ? a.device : '');
+      deviceEl.title = a && a.device ? 'Audio input: ' + a.device : '';
+      card.classList.toggle('listening', want);
+      renderMeter();
+      if (want && !raf) loop();
+    }
+
+    function currentLevel() {
+      // While listening, meter what we hear (smooth, no extra traffic); else the server's level.
+      if (LiveAudio.want && LiveAudio.level.at && performance.now() - LiveAudio.level.at < 1500) return LiveAudio.level;
+      const a = S.audio;
+      if (a && a.running && a.level) return a.level;
+      return null;
+    }
+
+    function renderMeter() {
+      const lv = currentLevel();
+      const rms = lv ? meterFraction(lv.rms) : 0;
+      const peak = lv ? meterFraction(lv.peak) : 0;
+      if (shown.rms !== rms) { mask.style.width = ((1 - rms) * 100).toFixed(1) + '%'; shown.rms = rms; }
+      if (shown.peak !== peak) { peakEl.style.left = (peak * 100).toFixed(1) + '%'; shown.peak = peak; }
+      peakEl.hidden = !lv || peak <= 0;
+      meterEl.setAttribute('aria-valuenow', lv ? String(Math.round(lv.rms)) : '-60');
+      setText(meterVal, lv && lv.rms > -60 ? Math.round(lv.rms) + ' dB' : '—');
+      meterEl.classList.toggle('idle', !lv);
+    }
+
+    function loop() {
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        renderMeter();
+        if (LiveAudio.want && !card.hidden) loop();
+      });
+    }
+
+    const ticker = setInterval(() => { if (LiveAudio.state === 'waiting') render(); }, 1000);
+    render();
+
+    return {
+      el: card,
+      update(kind) {
+        if (kind === 'audio' || kind === 'live_audio') render();
+      },
+      unmount() { clearInterval(ticker); if (raf) cancelAnimationFrame(raf); raf = 0; },
+    };
+  }
+
+  /** Top-bar chip while listening, so it can be stopped from any page. */
+  globalListeners.push(kind => {
+    if (kind !== 'live_audio') return;
+    const chip = document.getElementById('audio-chip');
+    if (!chip) return;
+    chip.hidden = !LiveAudio.want;
+    chip.classList.toggle('warn', LiveAudio.state === 'waiting' || LiveAudio.state === 'suspended' || LiveAudio.state === 'error');
+    chip.title = LiveAudio.want ? 'Listening to the scanner. Click to stop.' : '';
+  });
 
   // ---------------------------------------------------------------------------
   // Shared UI pieces
@@ -1089,6 +1684,7 @@
     const vol = levelRow('volume', 'Volume');
     const sql = levelRow('squelch', 'Squelch');
     const levels = h('section', { class: 'card levels' }, vol.row, sql.row);
+    const audioCard = AudioCard();
 
     // Keypad
     const keys = [];
@@ -1167,7 +1763,7 @@
     root.appendChild(h('div', { class: 'live' },
       bar, errorBanner, promptBanner,
       h('div', { class: 'live-grid' },
-        h('div', { class: 'live-main' }, display, menuCard, levels),
+        h('div', { class: 'live-main' }, display, menuCard, levels, audioCard.el),
         keypad),
       recent, about));
 
@@ -1296,7 +1892,7 @@
       for (const hit of list) {
         recentBody.appendChild(h('div', { class: 'recent-row' },
           h('span', { class: 'r-time mono' }, fmtTime(hit.start)),
-          h('span', { class: 'r-chan' }, hit.channel || '—'),
+          h('span', { class: 'r-chan' }, hitClipButton(hit), hit.channel || '—'),
           h('span', { class: 'r-dept muted' }, hit.department),
           h('span', { class: 'r-id mono' }, hit.tgid ? hit.tgid : hit.frequency),
           h('span', { class: 'r-dur mono muted' }, Math.round(hit.durationSeconds || 0) + 's')));
@@ -1341,15 +1937,18 @@
     renderStatus();
     renderHits();
     renderAbout();
+    if (!S.audio) attempt(loadAudio());
 
     return {
       update(kind) {
         if (kind === 'status') renderStatus();
         else if (kind === 'hit' || kind === 'hits_cleared' || kind === 'hits_loaded') renderHitsSoon();
         else if (kind === 'session') renderAbout();
+        else if (kind === 'player') refreshHitClipButtons(recentBody);
+        audioCard.update(kind);
       },
-      refresh() { /* status and hits are refreshed globally */ },
-      unmount() { clearInterval(ticker); },
+      refresh() { if (!S.audio || !S.audio.unsupported) attempt(loadAudio()); },
+      unmount() { clearInterval(ticker); audioCard.unmount(); },
     };
   }
 
@@ -1401,7 +2000,7 @@
           td('Dur', (Number(hit.durationSeconds) || 0).toFixed(1) + 's', 'c-dur mono'),
           td('System', hit.system, 'c-sys'),
           td('Department', hit.department, 'c-dept'),
-          td('Channel', hit.channel, 'c-chan'),
+          td('Channel', [hitClipButton(hit), hit.channel], 'c-chan'),
           td('Freq', hit.frequency, 'c-freq mono'),
           td('TGID', hit.tgid, 'c-tgid mono'),
           td('Unit ID', hit.unitID, 'c-uid mono'),
@@ -1457,6 +2056,8 @@
           renderSoon();
         } else if (kind === 'hits_loaded') {
           renderSoon();
+        } else if (kind === 'player') {
+          refreshHitClipButtons(tbody);
         }
       },
       refresh() { if (q) fetchFiltered(); else attempt(loadHits()); },
@@ -2428,6 +3029,8 @@
     Router.root = document.getElementById('view');
     Player.init();
     document.getElementById('auth-form').addEventListener('submit', ev => Auth.submit(ev));
+    const chip = document.getElementById('audio-chip');
+    if (chip) chip.addEventListener('click', () => LiveAudio.stop());
     Link.setMode('connecting');
 
     let sess = null;

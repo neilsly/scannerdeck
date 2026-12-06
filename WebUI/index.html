@@ -30,6 +30,11 @@
     <a href="#/console" data-route="console">Console</a>
     <a href="#/favorites" data-route="favorites">Favorites</a>
   </nav>
+  <button type="button" class="audio-chip" id="audio-chip" hidden aria-label="Stop listening">
+    <svg viewBox="0 0 16 16" class="ico" aria-hidden="true"><path d="M1.5 6h3L8.5 2.5v11L4.5 10h-3zM10.4 5.2a3.8 3.8 0 0 1 0 5.6l-1-1.1a2.3 2.3 0 0 0 0-3.4zM12.2 3.2a6.6 6.6 0 0 1 0 9.6l-1-1.1a5.1 5.1 0 0 0 0-7.4z"/></svg>
+    <span class="audio-chip-label">Listening</span>
+    <svg viewBox="0 0 16 16" class="ico audio-chip-stop" aria-hidden="true"><path d="M3.5 3.5h9v9h-9z"/></svg>
+  </button>
   <div class="link-state" id="link-state" title="Connection to ScannerDeck">
     <span class="dot"></span><span class="link-label">Connecting…</span>
   </div>

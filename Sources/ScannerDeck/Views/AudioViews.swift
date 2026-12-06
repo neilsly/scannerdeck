@@ -1,0 +1,207 @@
+import ScannerKit
+import SwiftUI
+
+/// Live Control ▸ Audio: input, level meter, Listen and Record.
+struct AudioStrip: View {
+    @EnvironmentObject private var audio: AudioStore
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(audio.isRunning ? Color.green : Color.secondary)
+                    Text(audio.deviceName ?? "No audio input")
+                        .lineLimit(1).truncationMode(.middle)
+                    if let format = audio.formatDescription {
+                        Text(format).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if audio.isRecordingCall {
+                        RecordingDot()
+                    }
+                }
+                LevelMeterBar(meter: audio.meter, active: audio.isRunning)
+                HStack(spacing: 10) {
+                    Toggle("Listen", isOn: $audio.listen)
+                        .toggleStyle(.switch).controlSize(.small)
+                        .help("Play the scanner's audio through this Mac's speakers or headphones")
+                    Image(systemName: audio.volume == 0 ? "speaker.slash" : "speaker.wave.2")
+                        .foregroundStyle(.secondary)
+                    Slider(value: $audio.volume, in: 0 ... 1)
+                        .frame(maxWidth: 160)
+                        .disabled(!audio.listen)
+                        .help("Listen volume (independent of the scanner's volume)")
+                    Spacer()
+                    Toggle(isOn: $audio.record) {
+                        HStack(spacing: 4) {
+                            Circle().fill(audio.record && audio.isRecordingCall ? Color.red : Color.secondary.opacity(0.4))
+                                .frame(width: 8, height: 8)
+                            Text("Record calls")
+                        }
+                    }
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("Save a clip of every trunked call (see Site Activity and the Hit Log)")
+                }
+                AudioProblem()
+            }
+            .padding(4)
+        } label: {
+            Text("Audio")
+        }
+    }
+}
+
+/// Permission / device / monitor messages, with a way out.
+struct AudioProblem: View {
+    @EnvironmentObject private var audio: AudioStore
+
+    var body: some View {
+        if audio.permission == .denied || audio.permission == .restricted {
+            HStack(alignment: .firstTextBaseline) {
+                Label("Allow ScannerDeck in System Settings → Privacy & Security → Microphone to hear and record the scanner.",
+                      systemImage: "mic.slash")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Open Privacy Settings") { audio.openPrivacySettings() }
+                    .controlSize(.small)
+            }
+        } else if let error = audio.lastError, !audio.isRunning || audio.device == nil {
+            HStack(alignment: .firstTextBaseline) {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Retry") { audio.start() }.controlSize(.small)
+            }
+        } else if let error = audio.lastError {
+            Label(error, systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if audio.listen, let note = audio.monitorNote {
+            Label(note, systemImage: "speaker.slash")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct RecordingDot: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(Color.red).frame(width: 8, height: 8)
+            Text("REC").font(.caption2.bold()).foregroundStyle(.red)
+        }
+        .help("Recording this call")
+    }
+}
+
+/// Horizontal level meter: RMS bar plus a peak-hold tick, −60…0 dBFS.
+struct LevelMeterBar: View {
+    @ObservedObject var meter: AudioMeterModel
+    var active = true
+    private static let floor: Float = -60
+
+    private func fraction(_ db: Float) -> CGFloat {
+        CGFloat(min(1, max(0, (db - Self.floor) / -Self.floor)))
+    }
+
+    var body: some View {
+        let level = active ? meter.level : .silence
+        HStack(spacing: 8) {
+            GeometryReader { geo in
+                let w = geo.size.width
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.15))
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(LinearGradient(colors: [.green, .green, .yellow, .red],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .mask(alignment: .leading) {
+                            Rectangle().frame(width: w * fraction(level.rms))
+                        }
+                    if level.peak > Self.floor {
+                        Rectangle()
+                            .fill(level.peak > -1 ? Color.red : Color.primary.opacity(0.7))
+                            .frame(width: 2)
+                            .offset(x: max(0, w * fraction(level.peak) - 2))
+                    }
+                }
+            }
+            .frame(height: 10)
+            Text(level.rms <= Self.floor ? "—" : String(format: "%.0f dB", level.rms))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .trailing)
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Audio level")
+        .accessibilityValue(level.rms <= Self.floor ? "silent" : String(format: "%.0f decibels", level.rms))
+    }
+}
+
+/// Settings ▸ Audio.
+struct AudioSettings: View {
+    @EnvironmentObject private var audio: AudioStore
+    @EnvironmentObject private var activity: ActivityStore
+
+    var body: some View {
+        ScrollView {
+            Form {
+                Picker("Input", selection: $audio.inputUID) {
+                    Text("Automatic (a \"Line\" input, else the system default)").tag("")
+                    ForEach(audio.devices) { d in
+                        Text("\(d.name) — \(d.inputChannels) ch, \(Int(d.sampleRate)) Hz").tag(d.uid)
+                    }
+                    if !audio.inputUID.isEmpty, !audio.devices.contains(where: { $0.uid == audio.inputUID }) {
+                        Text("Saved device (not connected)").tag(audio.inputUID)
+                    }
+                }
+                LabeledContent("Status") {
+                    if audio.isRunning, let name = audio.deviceName {
+                        Label("Capturing from \(name)\(audio.formatDescription.map { " (\($0))" } ?? "")",
+                              systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        Label(audio.permission == .notDetermined ? "Waiting for microphone access" : "Not capturing",
+                              systemImage: "circle")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                LevelMeterBar(meter: audio.meter, active: audio.isRunning)
+                AudioProblem()
+
+                Divider()
+                Toggle("Listen on this Mac", isOn: $audio.listen)
+                LabeledContent("Listen volume") {
+                    Slider(value: $audio.volume, in: 0 ... 1).frame(maxWidth: 220)
+                }
+                .disabled(!audio.listen)
+
+                Divider()
+                Toggle("Record every trunked call", isOn: $audio.record)
+                Stepper(value: $audio.preRoll, in: AudioStore.preRollRange, step: 0.1) {
+                    Text(String(format: "Keep before each call: %.1f s", audio.preRoll))
+                }
+                .disabled(!audio.record)
+                Stepper(value: $audio.postRoll, in: AudioStore.postRollRange, step: 0.1) {
+                    Text(String(format: "Keep after each call: %.1f s", audio.postRoll))
+                }
+                .disabled(!audio.record)
+                Text(caption)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(20)
+        }
+    }
+
+    private var caption: String {
+        var text = "Connect the scanner's headphone output to a USB audio input. Calls on trunked systems are saved as 16 kHz mono WAV clips"
+        if let root = activity.clipsRoot { text += " in \(root.path)" }
+        text += ", next to clips imported from Discovery runs; play them from the Hit Log or Site Activity. The scanner's status lags its audio slightly, so a little audio before each call is kept."
+        return text
+    }
+}

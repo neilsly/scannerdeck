@@ -2,7 +2,8 @@ import Foundation
 import Network
 
 /// A small HTTP/1.1 server on `NWListener`: one request per connection (`Connection: close`),
-/// file streaming with `Range` support, and Server-Sent Events.
+/// file streaming with `Range` support, Server-Sent Events, and long-lived chunked streams
+/// (`HTTPResponse.Body.stream`).
 ///
 /// All mutable state lives on one private serial queue. The request handler runs in a `Task`
 /// (the app hops to the main actor) and the response is written back on the queue.
@@ -42,6 +43,8 @@ public final class HTTPServer: @unchecked Sendable {
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: Connection] = [:]
     private var streams: [ObjectIdentifier: Connection] = [:]
+    /// Open `.stream` responses, by connection, with their group.
+    private var dataStreams: [ObjectIdentifier: (connection: Connection, group: String)] = [:]
     private var pingTimer: DispatchSourceTimer?
     private var stateHandler: (@Sendable (State) -> Void)?
     private var isStopped = false
@@ -50,6 +53,7 @@ public final class HTTPServer: @unchecked Sendable {
 
     private let countLock = NSLock()
     private var _eventStreamCount = 0
+    private var _dataStreamCounts: [String: Int] = [:]
 
     public init(port: UInt16, loopbackOnly: Bool, maxConnections: Int = 32, maxEventStreams: Int = 8,
                 idleTimeout: TimeInterval = 10, pingInterval: TimeInterval = 15, writeTimeout: TimeInterval = 30,
@@ -75,6 +79,12 @@ public final class HTTPServer: @unchecked Sendable {
     public var eventStreamCount: Int {
         countLock.lock(); defer { countLock.unlock() }
         return _eventStreamCount
+    }
+
+    /// Number of open `.stream` responses in a group (see `HTTPStreamBody.group`). Safe from any thread.
+    public func streamCount(group: String) -> Int {
+        countLock.lock(); defer { countLock.unlock() }
+        return _dataStreamCounts[group] ?? 0
     }
 
     /// Called (on the server queue) whenever the number of event streams changes.
@@ -159,10 +169,18 @@ public final class HTTPServer: @unchecked Sendable {
     }
 
     /// Closes every event stream (e.g. after the access code changes). Browsers reconnect and
-    /// must authenticate again.
+    /// must authenticate again. Also closes `.stream` responses (live audio), for the same reason.
     public func closeEventStreams() {
         queue.async { [self] in
             for c in Array(streams.values) { c.close() }
+            for entry in Array(dataStreams.values) { entry.connection.close() }
+        }
+    }
+
+    /// Closes the open `.stream` responses of one group.
+    public func closeStreams(group: String) {
+        queue.async { [self] in
+            for entry in Array(dataStreams.values) where entry.group == group { entry.connection.close() }
         }
     }
 
@@ -262,6 +280,13 @@ public final class HTTPServer: @unchecked Sendable {
     fileprivate func connectionClosed(_ c: Connection) {
         connections[ObjectIdentifier(c)] = nil
         if streams.removeValue(forKey: ObjectIdentifier(c)) != nil { updateStreamCount() }
+        if dataStreams.removeValue(forKey: ObjectIdentifier(c)) != nil { updateDataStreamCounts() }
+    }
+
+    private func updateDataStreamCounts() {
+        var counts: [String: Int] = [:]
+        for entry in dataStreams.values { counts[entry.group, default: 0] += 1 }
+        countLock.lock(); _dataStreamCounts = counts; countLock.unlock()
     }
 
     fileprivate func dispatch(_ request: HTTPRequest, on c: Connection) {
@@ -298,6 +323,46 @@ public final class HTTPServer: @unchecked Sendable {
             streams[ObjectIdentifier(c)] = c
             updateStreamCount()
             c.sendStreamData(out)
+        case let .stream(body):
+            startStream(body, response: response, headOnly: headOnly, on: c)
+        }
+    }
+
+    // MARK: Long-lived streams
+
+    private func startStream(_ body: HTTPStreamBody, response: HTTPResponse, headOnly: Bool, on c: Connection) {
+        var r = response
+        if r.header("Content-Type") == nil { r.setHeader("Content-Type", body.contentType) }
+        let open = dataStreams.values.filter { $0.group == body.group }.count
+        if !headOnly, r.status == .ok, let cap = body.maxConcurrent, open >= cap {
+            c.sendFinal(HTTPResponse.error(.serviceUnavailable, code: "unavailable", message: body.busyMessage).serialized())
+            return
+        }
+        guard !headOnly, r.allowsBody else {
+            c.sendFinal(r.headerBlock(contentLength: nil))
+            return
+        }
+        c.isStream = true
+        dataStreams[ObjectIdentifier(c)] = (c, body.group)
+        updateDataStreamCounts()
+        c.send(r.headerBlock(contentLength: nil))
+        let makeSource = body.makeSource
+        let queue = queue
+        c.streamTask = Task { [weak c] in
+            let source = makeSource()
+            for await data in source {
+                guard !data.isEmpty else { continue }
+                guard let conn = c else { break }
+                let ok: Bool = await withCheckedContinuation { cont in
+                    queue.async { conn.send(HTTPStreamBody.chunk(data)) { ok in cont.resume(returning: ok) } }
+                }
+                if !ok || Task.isCancelled { break }
+            }
+            // Source finished (or the client went away): end the chunked body.
+            queue.async { [weak c] in
+                guard let c, !c.isClosed else { return }
+                c.sendFinal(HTTPStreamBody.lastChunk)
+            }
         }
     }
 
@@ -377,6 +442,8 @@ public final class HTTPServer: @unchecked Sendable {
         private var gotRequest = false
         private(set) var isClosed = false
         var isStream = false
+        /// Reads the source of a `.stream` response; cancelled when the connection closes.
+        var streamTask: Task<Void, Never>?
         private var pendingStreamBytes = 0
         private static let maxPendingStreamBytes = 2 * 1024 * 1024
         let remoteAddress: String?
@@ -525,6 +592,8 @@ public final class HTTPServer: @unchecked Sendable {
             idleTimer = nil
             writeTimer?.cancel()
             writeTimer = nil
+            streamTask?.cancel()
+            streamTask = nil
             nw.cancel()
             server?.connectionClosed(self)
         }

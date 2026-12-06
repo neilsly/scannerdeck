@@ -14,6 +14,8 @@ struct HitRecord: Identifiable, Hashable {
     var tgid: String
     var unitID: String
     var site: String
+    /// The live recording of this transmission (`LIVE_….wav`), once its clip is finished.
+    var clip: URL?
 
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
@@ -71,6 +73,9 @@ final class ScannerController: ObservableObject {
     private var activeHitKey: String?
     /// Receives finished trunked calls for site activity discovery.
     weak var activity: ActivityStore?
+    /// Records live audio of trunked calls (start/end of each hit). Also how the web layer can
+    /// reach the audio store.
+    weak var audio: AudioStore?
     private var watchdog: Timer?
     private var consoleSeq = 0
     /// Restarts push status if the scanner stops sending it while connected.
@@ -415,6 +420,7 @@ final class ScannerController: ObservableObject {
                             unitID: info.unitID ?? "", site: info.siteName ?? "")
         hits.insert(hit, at: 0)
         if hits.count > 5000 { hits.removeLast(hits.count - 5000) }
+        if CallRecord.isTalkgroupID(hit.tgid) { audio?.callStarted(hit) }
     }
 
     private func closeOpenHit() {
@@ -427,12 +433,21 @@ final class ScannerController: ObservableObject {
     /// Passes the current (most recent) hit to the activity history if it's a trunked call.
     private func finishHit() {
         guard let hit = hits.first, CallRecord.isTalkgroupID(hit.tgid) else { return }
+        audio?.callEnded(hit)
         activity?.record(CallRecord(start: hit.start, end: hit.end, system: hit.system, site: hit.site,
                                     tgid: hit.tgid, name: hit.channel, department: hit.department,
                                     unitID: hit.unitID, frequency: hit.frequency))
     }
 
-    private func log(_ direction: ConsoleLine.Direction, _ text: String) {
+    /// Fills in `clip` on the hits a finished live recording covers (see `ClipHitMatcher`).
+    func attachClip(_ clip: CallClipRecorder.FinishedClip) {
+        for i in ClipHitMatcher.indices(for: clip, in: hits, system: \.system, tgid: \.tgid, start: \.start,
+                                        end: \.end, hasClip: { $0.clip != nil }) {
+            hits[i].clip = clip.url
+        }
+    }
+
+    func log(_ direction: ConsoleLine.Direction, _ text: String) {
         consoleSeq += 1
         console.append(ConsoleLine(seq: consoleSeq, direction: direction, text: text))
         if console.count > 2000 { console.removeFirst(console.count - 2000) }

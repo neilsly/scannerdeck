@@ -52,8 +52,34 @@ final class WebEventHub {
 
         scanner.$hits
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.hitsChanged() }
+            .sink { [weak self] _ in
+                self?.hitsChanged()
+                self?.sendNewClips()
+            }
             .store(in: &subscriptions)
+        sentClipHits = Set(scanner.hits.prefix(200).filter { $0.clip != nil }.map(\.id))
+
+        if let audio = api.audio {
+            // State changes go out at once; the level (~15 Hz from the meter) at most 5×/s.
+            Publishers.MergeMany([
+                signal(audio.$isRunning), signal(audio.$permission), signal(audio.$device), signal(audio.$record),
+                signal(audio.$isRecordingCall), signal(audio.$lastError),
+            ])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.sendAudio() }
+            .store(in: &subscriptions)
+            audio.meter.$level
+                .receive(on: DispatchQueue.main)
+                .throttle(for: .milliseconds(200), scheduler: DispatchQueue.main, latest: true)
+                .sink { [weak self] _ in self?.sendAudio() }
+                .store(in: &subscriptions)
+            // Listeners can't keep a stream open while nothing is captured; the page retries.
+            audio.$isRunning
+                .removeDuplicates()
+                .filter { !$0 }
+                .sink { [weak self] _ in self?.server.closeStreams(group: WebAPI.audioStreamGroup) }
+                .store(in: &subscriptions)
+        }
 
         scanner.$console
             .sink { [weak self] lines in self?.consoleChanged(lines) }
@@ -107,6 +133,29 @@ final class WebEventHub {
         server.broadcast(e)
     }
 
+    // MARK: Audio
+
+    private func sendAudio() {
+        guard hasClients, let e = api.audioEvent() else { return }
+        server.broadcast(e)
+    }
+
+    /// Hits whose recorded clip has already been announced.
+    private var sentClipHits = Set<UUID>()
+
+    /// A clip is attached after its call ends, often to a hit that's no longer the newest;
+    /// send an update so the play button appears.
+    private func sendNewClips() {
+        let recent = api.scanner.hits.prefix(200)
+        for h in recent where h.clip != nil && !sentClipHits.contains(h.id) {
+            sentClipHits.insert(h.id)
+            send("hit", HitEventDTO(op: "update", hit: HitDTO(h, clips: api.clips)))
+        }
+        if sentClipHits.count > 1000 {
+            sentClipHits.formIntersection(Set(recent.map(\.id)))
+        }
+    }
+
     // MARK: Hits
 
     private func hitsChanged() {
@@ -126,7 +175,7 @@ final class WebEventHub {
             if let prev = lastHeadID {
                 if let idx = hits.firstIndex(where: { $0.id == prev }) {
                     // Final update for the call that just ended (closeOpenHit sets its end first).
-                    if hits[idx].end != lastHeadEnd { send("hit", HitEventDTO(op: "update", hit: HitDTO(hits[idx]))) }
+                    if hits[idx].end != lastHeadEnd { send("hit", HitEventDTO(op: "update", hit: HitDTO(hits[idx], clips: api.clips))) }
                     inserts = hits[..<idx]
                 } else {
                     // Cleared and refilled between two updates.
@@ -136,7 +185,7 @@ final class WebEventHub {
             } else {
                 inserts = hits.prefix(50)
             }
-            for h in inserts.reversed() { send("hit", HitEventDTO(op: "insert", hit: HitDTO(h))) }
+            for h in inserts.reversed() { send("hit", HitEventDTO(op: "insert", hit: HitDTO(h, clips: api.clips))) }
             lastHeadID = head.id
             lastHeadEnd = head.end
             lastUpdateSent = Date()
@@ -159,7 +208,7 @@ final class WebEventHub {
         guard let head = api.scanner.hits.first, head.id == lastHeadID, head.end != lastHeadEnd else { return }
         lastHeadEnd = head.end
         lastUpdateSent = Date()
-        send("hit", HitEventDTO(op: "update", hit: HitDTO(head)))
+        send("hit", HitEventDTO(op: "update", hit: HitDTO(head, clips: api.clips)))
     }
 
     // MARK: Console

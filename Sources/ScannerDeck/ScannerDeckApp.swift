@@ -24,6 +24,7 @@ struct ScannerDeckApp: App {
     @StateObject private var areaSetup = AreaSetupStore()
     @StateObject private var activity = ActivityStore()
     @StateObject private var web = WebServerController()
+    @StateObject private var audio = AudioStore()
 
     var body: some Scene {
         WindowGroup("ScannerDeck") {
@@ -33,9 +34,12 @@ struct ScannerDeckApp: App {
                 .environmentObject(radioReference)
                 .environmentObject(areaSetup)
                 .environmentObject(activity)
+                .environmentObject(audio)
                 .onAppear {
                     scanner.activity = activity
-                    web.attach(scanner: scanner, activity: activity, favorites: favorites)
+                    scanner.audio = audio
+                    audio.attach(scanner: scanner, activity: activity)
+                    web.attach(scanner: scanner, activity: activity, favorites: favorites, audio: audio)
                 }
                 .frame(minWidth: 1000, minHeight: 640)
         }
@@ -74,6 +78,8 @@ struct ScannerDeckApp: App {
                 .environmentObject(scanner)
                 .environmentObject(radioReference)
                 .environmentObject(web)
+                .environmentObject(audio)
+                .environmentObject(activity)
         }
     }
 }

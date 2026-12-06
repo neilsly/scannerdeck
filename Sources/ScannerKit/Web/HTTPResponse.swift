@@ -58,6 +58,9 @@ public struct HTTPResponse: Sendable {
         case file(URL, contentType: String)
         /// A Server-Sent Events stream. `initial` events are sent right after `retry:`.
         case eventStream(initial: [SSEEvent])
+        /// A long-lived body produced by an async source (e.g. live audio), sent with
+        /// `Transfer-Encoding: chunked`. See `HTTPStreamBody`.
+        case stream(HTTPStreamBody)
     }
 
     public var status: HTTPStatus
@@ -87,6 +90,23 @@ public struct HTTPResponse: Sendable {
     public var isEventStream: Bool {
         if case .eventStream = body { return true }
         return false
+    }
+
+    public var isStream: Bool {
+        if case .stream = body { return true }
+        return false
+    }
+
+    /// A long-lived streaming response. `source` is only called for a GET that passes the
+    /// concurrency cap; see `HTTPStreamBody`.
+    public static func stream(contentType: String, group: String = "default", maxConcurrent: Int? = nil,
+                              busyMessage: String = HTTPStreamBody.defaultBusyMessage,
+                              headers: [(String, String)] = [],
+                              source: @escaping @Sendable () -> AsyncStream<Data>) -> HTTPResponse
+    {
+        HTTPResponse(status: .ok, headers: [("Content-Type", contentType)] + headers,
+                     body: .stream(HTTPStreamBody(contentType: contentType, group: group, maxConcurrent: maxConcurrent,
+                                                  busyMessage: busyMessage, makeSource: source)))
     }
 
     // MARK: Helpers
@@ -136,6 +156,7 @@ public struct HTTPResponse: Sendable {
         }
         for (name, value) in headers { out += "\(clean(name)): \(clean(value))\r\n" }
         if let contentLength, !has("Content-Length") { out += "Content-Length: \(contentLength)\r\n" }
+        if isStream, contentLength == nil, !has("Transfer-Encoding") { out += "Transfer-Encoding: chunked\r\n" }
         if !has("Connection") { out += isEventStream ? "Connection: keep-alive\r\n" : "Connection: close\r\n" }
         if !has("X-Content-Type-Options") { out += "X-Content-Type-Options: nosniff\r\n" }
         if !has("Referrer-Policy") { out += "Referrer-Policy: no-referrer\r\n" }
@@ -158,4 +179,49 @@ public struct HTTPResponse: Sendable {
         if !headOnly, allowsBody { out.append(body) }
         return out
     }
+}
+
+/// The body of a long-lived streaming response (`HTTPResponse.Body.stream`).
+///
+/// The server sends the headers at once, then each non-empty `Data` the source yields as one
+/// HTTP/1.1 chunk, and a final zero-length chunk when the source finishes. When the client
+/// disconnects (or the server stops) the task reading the source is cancelled, which ends the
+/// `AsyncStream` and runs its `onTermination`, so producers can unsubscribe there. Sends are
+/// awaited one at a time, so a slow client applies back-pressure to the stream's buffering
+/// policy (use `.bufferingNewest(n)` to drop old data rather than queue it), and a client that
+/// accepts nothing for the server's `writeTimeout` is disconnected.
+///
+/// HEAD gets the headers only and never calls `makeSource`.
+public struct HTTPStreamBody: Sendable {
+    public static let defaultBusyMessage = "Too many listeners. Close another ScannerDeck tab and try again."
+
+    public var contentType: String
+    /// Streams in the same group share `maxConcurrent`; see `HTTPServer.streamCount(group:)`.
+    public var group: String
+    /// More open streams than this in the group get 503 `unavailable` with `busyMessage`.
+    public var maxConcurrent: Int?
+    public var busyMessage: String
+    public var makeSource: @Sendable () -> AsyncStream<Data>
+
+    public init(contentType: String, group: String = "default", maxConcurrent: Int? = nil,
+                busyMessage: String = HTTPStreamBody.defaultBusyMessage,
+                makeSource: @escaping @Sendable () -> AsyncStream<Data>)
+    {
+        self.contentType = contentType
+        self.group = group
+        self.maxConcurrent = maxConcurrent
+        self.busyMessage = busyMessage
+        self.makeSource = makeSource
+    }
+
+    /// One HTTP/1.1 chunk: hex size, CRLF, bytes, CRLF.
+    static func chunk(_ data: Data) -> Data {
+        var out = Data(String(data.count, radix: 16).utf8)
+        out.append(contentsOf: [13, 10])
+        out.append(data)
+        out.append(contentsOf: [13, 10])
+        return out
+    }
+
+    static let lastChunk = Data("0\r\n\r\n".utf8)
 }

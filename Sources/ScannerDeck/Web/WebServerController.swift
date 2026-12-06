@@ -47,6 +47,7 @@ final class WebServerController: ObservableObject {
     private weak var scanner: ScannerController?
     private weak var activity: ActivityStore?
     private weak var favorites: FavoritesStore?
+    private weak var audio: AudioStore?
     private var attached = false
 
     private var server: HTTPServer?
@@ -67,9 +68,10 @@ final class WebServerController: ObservableObject {
 
     /// Connects the stores and starts the server if enabled. Safe to call more than once
     /// (`onAppear` runs again for every new window).
-    func attach(scanner: ScannerController, activity: ActivityStore, favorites: FavoritesStore) {
+    func attach(scanner: ScannerController, activity: ActivityStore, favorites: FavoritesStore, audio: AudioStore? = nil) {
         guard !attached else { return }
         attached = true
+        self.audio = audio
         self.scanner = scanner
         self.activity = activity
         self.favorites = favorites
@@ -131,7 +133,7 @@ final class WebServerController: ObservableObject {
         }
         if scope == .lan { ensureCode() }
         let policy = AccessPolicy(scope: scope, code: accessCode, port: UInt16(port))
-        let api = WebAPI(scanner: scanner, activity: activity, favorites: favorites, policy: policy)
+        let api = WebAPI(scanner: scanner, activity: activity, favorites: favorites, audio: audio, policy: policy)
         let server = HTTPServer(port: UInt16(port), loopbackOnly: scope == .localhost) { [api] req in
             await api.handle(req)
         }

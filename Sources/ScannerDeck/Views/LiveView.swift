@@ -17,6 +17,7 @@ struct LiveView: View {
                             ScannerDisplay(info: scanner.info, connected: scanner.isConnected)
                         }
                         LevelControls()
+                        AudioStrip()
                     }
                     .frame(minWidth: 420)
                     KeypadView()

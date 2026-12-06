@@ -13,6 +13,8 @@ final class WebAPI {
 
     let scanner: ScannerController
     let activity: ActivityStore
+    /// Live audio (nil in builds without it; the web UI then hides the audio card).
+    let audio: AudioStore?
     let favorites: FavoritesStore
     /// Replaced in place when the access code changes; existing cookies stop working at once.
     var policy: AccessPolicy
@@ -30,9 +32,11 @@ final class WebAPI {
     static let unauthorizedMessage =
         "Access code required. Open the link shown in ScannerDeck ▸ Settings ▸ Web Access, or enter the code."
 
-    init(scanner: ScannerController, activity: ActivityStore, favorites: FavoritesStore, policy: AccessPolicy) {
+    init(scanner: ScannerController, activity: ActivityStore, favorites: FavoritesStore, audio: AudioStore? = nil,
+         policy: AccessPolicy) {
         self.scanner = scanner
         self.activity = activity
+        self.audio = audio
         self.favorites = favorites
         self.policy = policy
         let root = activity.clipsRoot ?? URL(fileURLWithPath: "/nonexistent-scannerdeck-clips", isDirectory: true)
@@ -79,6 +83,10 @@ final class WebAPI {
         add("GET", "/api/discovery") { [unowned self] _, _ in .json(DiscoveryStateDTO(activity)) }
         add("POST", "/api/discovery/rescan") { [unowned self] _, _ in rescan() }
         add("POST", "/api/discovery/import") { [unowned self] r, _ in await importRuns(r) }
+
+        add("GET", "/api/audio") { [unowned self] _, _ in audioStatus() }
+        add("POST", "/api/audio/record") { [unowned self] r, _ in setAudioRecord(r) }
+        add("GET", "/api/audio/live") { [unowned self] r, _ in audioLive(r) }
 
         add("GET", "/api/clips") { [unowned self] r, _ in await clipList(r) }
         add("GET", "/clips/:file") { [unowned self] r, p in clipFile(r, file: p["file"] ?? "") }
@@ -239,7 +247,7 @@ final class WebAPI {
         HTTPResponse(status: .ok,
                      headers: [("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-cache"),
                                ("X-Accel-Buffering", "no")],
-                     body: .eventStream(initial: [statusEvent(), discoveryEvent()].compactMap { $0 }))
+                     body: .eventStream(initial: [statusEvent(), discoveryEvent(), audioEvent()].compactMap { $0 }))
     }
 
     // MARK: Clip files

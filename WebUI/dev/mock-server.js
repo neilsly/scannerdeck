@@ -5,6 +5,12 @@
 //   node WebUI/dev/mock-server.js            # http://127.0.0.1:8642/  (localhost scope, no auth)
 //   MOCK_LAN=1 node WebUI/dev/mock-server.js # requires access code "testcode"
 //   PORT=9000 MOCK_SSE_FULL=1 ...            # MOCK_SSE_FULL makes /api/events return 503 (tests polling)
+//   MOCK_AUDIO=none|denied|undetermined|stopped|old  # audio states (default: running); old = no audio routes (404)
+//
+// Live audio (docs/AUDIO_PLAN.md §3): synthetic speech-like bursts every few seconds over a −60 dBFS
+// noise floor, streamed as PCM16LE mono 16 kHz from /api/audio/live (split at odd byte offsets on
+// purpose). Dev-only helpers for tests: GET /dev/audio/kill (drops every live stream),
+// GET /dev/audio/stall?ms=6000 (stops sending without closing), GET /dev/audio/running?on=0|1.
 'use strict';
 
 const http = require('http');
@@ -42,6 +48,121 @@ let pendingRuns = [
     calls: 12, talkgroups: 4, clearTalkgroups: 4, encryptedTalkgroups: 0, partlyEncryptedTalkgroups: 0, clips: 3, callsPerHour: [] },
 ];
 const clients = new Set();
+
+// ---- Live audio -------------------------------------------------------------
+
+const AUDIO_MODE = process.env.MOCK_AUDIO || 'running';
+const AUDIO_RATE = 16000;
+const AUDIO_MAX_LISTENERS = 8;
+const audio = {
+  available: AUDIO_MODE !== 'none', running: AUDIO_MODE === 'running',
+  permission: AUDIO_MODE === 'denied' ? 'denied' : AUDIO_MODE === 'undetermined' ? 'undetermined' : 'granted',
+  device: AUDIO_MODE === 'none' ? null : 'CUBILUX HLMS-C4 Line IN', recording: true, recordingCall: false,
+  rms: -120, peak: -120, peakAt: 0, listeners: new Set(), stallUntil: 0, sample: 0, phase: 0, started: Date.now(),
+};
+
+/** Seconds into the 6.5 s cycle → is a call on the air, and how far into it. */
+function callAt(sec) {
+  const cycle = 6.5;
+  const k = Math.floor(sec / cycle);
+  const len = 1.8 + ((k * 7) % 5) * 0.4; // 1.8–3.4 s calls
+  const t = sec - k * cycle - 0.6;
+  return t >= 0 && t < len ? { t, len } : null;
+}
+
+function gauss() { return (Math.random() + Math.random() + Math.random() + Math.random() - 2) * 1.2247; } // ~N(0,1)
+
+/** n samples of synthetic scanner audio as Int16 PCM, plus the block's RMS/peak (linear). */
+function synthBlock(n) {
+  const buf = Buffer.alloc(n * 2);
+  let sum = 0;
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    const sec = audio.sample / AUDIO_RATE;
+    let v = gauss() * 0.001; // −60 dBFS noise floor
+    const call = callAt(sec);
+    if (call) {
+      const f0 = 115 + 35 * Math.sin(2 * Math.PI * 0.6 * sec) + 10 * Math.sin(2 * Math.PI * 3.1 * sec);
+      audio.phase += 2 * Math.PI * f0 / AUDIO_RATE;
+      let voiced = 0;
+      for (let hm = 1; hm <= 10; hm++) voiced += Math.sin(hm * audio.phase) * (hm === 3 || hm === 4 ? 1.4 : 1) / hm;
+      const syll = Math.max(0, Math.sin(2 * Math.PI * 4.2 * sec + Math.sin(2 * Math.PI * 0.9 * sec)));
+      const ramp = Math.min(1, call.t / 0.03, (call.len - call.t) / 0.03);
+      v += ramp * (0.36 * voiced * (0.25 + 0.75 * syll) + 0.03 * gauss());
+      if (call.len - call.t < 0.15) v += 0.12 * gauss(); // squelch tail
+    }
+    v = Math.max(-1, Math.min(1, v));
+    buf.writeInt16LE(Math.round(v * 32767), i * 2);
+    sum += v * v;
+    const a = Math.abs(v);
+    if (a > peak) peak = a;
+    audio.sample += 1;
+  }
+  return { buf, rms: Math.sqrt(sum / n), peak };
+}
+
+const dB = x => (x > 0 ? Math.max(-120, 20 * Math.log10(x)) : -120);
+const round1 = x => Math.round(x * 10) / 10;
+
+function audioStatus() {
+  return {
+    available: audio.available, running: audio.available && audio.running && audio.permission === 'granted',
+    device: audio.device, level: { rms: round1(audio.rms), peak: round1(audio.peak) },
+    listeners: audio.listeners.size, maxListeners: AUDIO_MAX_LISTENERS, recording: audio.recording,
+    recordingCall: audio.recording && audio.recordingCall, permission: audio.permission,
+    error: audio.available && !audio.running && audio.permission === 'granted' ? 'The audio input was disconnected.' : undefined,
+  };
+}
+
+// Produce audio in real time (20 ms ticks, catching up on timer jitter), ~100 ms per network chunk.
+let audioOut = [];
+let audioOutLen = 0;
+setInterval(() => {
+  const running = audioStatus().running;
+  const due = Math.floor((Date.now() - audio.started) / 1000 * AUDIO_RATE);
+  if (!running) { audio.sample = due; audio.rms = -120; audio.peak = -120; audio.recordingCall = false; return; }
+  const n = Math.min(due - audio.sample, AUDIO_RATE);
+  if (n <= 0) return;
+  const block = synthBlock(n);
+  // Meter like the app's AudioLevelMeter: fast attack, ~100 dB/s release, 1 s peak hold.
+  const rms = dB(block.rms);
+  const peak = dB(block.peak);
+  audio.rms = rms >= audio.rms ? rms : Math.max(rms, audio.rms - 100 * n / AUDIO_RATE);
+  if (peak >= audio.peak || Date.now() - audio.peakAt > 1000) { audio.peak = peak; audio.peakAt = Date.now(); }
+  audio.recordingCall = !!callAt(audio.sample / AUDIO_RATE);
+  audioOut.push(block.buf);
+  audioOutLen += block.buf.length;
+  if (audioOutLen < AUDIO_RATE * 2 / 10) return;
+  const chunk = Buffer.concat(audioOut);
+  audioOut = [];
+  audioOutLen = 0;
+  if (Date.now() < audio.stallUntil) return;
+  for (const res of audio.listeners) {
+    // Split at an odd offset so clients must carry a byte across chunks.
+    const cut = 1 + 2 * Math.floor(Math.random() * (chunk.length / 2 - 1));
+    res.write(chunk.subarray(0, cut));
+    const rest = chunk.subarray(cut);
+    setTimeout(() => { if (audio.listeners.has(res)) res.write(rest); }, 8); // separate reads in the browser
+  }
+}, 20);
+setInterval(() => { if (clients.size) broadcast('audio', audioStatus()); }, 200);
+
+/** A short 16 kHz WAV of the synthetic speech, for hits' clipURL. */
+function speechWav(id) {
+  const saved = { sample: audio.sample, phase: audio.phase };
+  audio.sample = Math.round((0.6 + (parseInt(id.slice(-2), 16) % 5) * 6.5) * AUDIO_RATE);
+  const block = synthBlock(Math.round(1.8 * AUDIO_RATE));
+  Object.assign(audio, saved);
+  const fmt = Buffer.alloc(24);
+  fmt.write('fmt ', 0, 'latin1'); fmt.writeUInt32LE(16, 4); fmt.writeUInt16LE(1, 8); fmt.writeUInt16LE(1, 10);
+  fmt.writeUInt32LE(AUDIO_RATE, 12); fmt.writeUInt32LE(AUDIO_RATE * 2, 16); fmt.writeUInt16LE(2, 20); fmt.writeUInt16LE(16, 22);
+  const dh = Buffer.alloc(8); dh.write('data', 0, 'latin1'); dh.writeUInt32LE(block.buf.length, 4);
+  const body = Buffer.concat([Buffer.from('WAVE', 'latin1'), fmt, dh, block.buf]);
+  const riff = Buffer.alloc(8); riff.write('RIFF', 0, 'latin1'); riff.writeUInt32LE(body.length, 4);
+  return Buffer.concat([riff, body]);
+}
+
+function hitClipURL() { return '/clips/aa' + require('crypto').randomBytes(7).toString('hex') + '.wav'; }
 
 function log(direction, text) {
   seq += 1;
@@ -247,6 +368,40 @@ function route(req, res, p, q, json) {
     res.on('close', () => clients.delete(res));
     return;
   }
+  if (AUDIO_MODE !== 'old') {
+    if (p === '/api/audio' && M === 'GET') return send(res, 200, audioStatus());
+    if (p === '/api/audio/record' && M === 'POST') {
+      if (typeof json.enabled !== 'boolean') return err(res, 400, 'bad_request', '"enabled" must be true or false.');
+      if (!audio.available) return err(res, 409, 'audio_unavailable', 'No audio input is set up.');
+      audio.recording = json.enabled;
+      broadcast('audio', audioStatus());
+      return send(res, 200, audioStatus());
+    }
+    if (p === '/api/audio/live' && (M === 'GET' || M === 'HEAD')) {
+      const st = audioStatus();
+      if (!st.running) {
+        const msg = !st.available ? 'No audio input is set up in ScannerDeck.'
+          : st.permission !== 'granted' ? 'ScannerDeck isn’t allowed to use the audio input.' : 'Audio capture isn’t running.';
+        return err(res, 409, 'audio_not_running', msg);
+      }
+      const headers = { 'Content-Type': 'audio/L16;rate=16000;channels=1', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', Connection: 'close' };
+      if (M === 'HEAD') { res.writeHead(200, headers); return res.end(); }
+      if (audio.listeners.size >= AUDIO_MAX_LISTENERS) return err(res, 503, 'unavailable', 'Too many listeners. Close another ScannerDeck tab and try again.');
+      res.writeHead(200, headers);
+      res.flushHeaders();
+      audio.listeners.add(res);
+      res.on('close', () => audio.listeners.delete(res));
+      return;
+    }
+  }
+  if (p === '/dev/audio/kill') { for (const r of audio.listeners) r.destroy(); audio.listeners.clear(); return send(res, 204); }
+  if (p === '/dev/audio/stall') { audio.stallUntil = Date.now() + Number(q('ms') || 6000); return send(res, 204); }
+  if (p === '/dev/audio/running') {
+    audio.running = q('on') !== '0';
+    if (!audio.running) { for (const r of audio.listeners) r.end(); audio.listeners.clear(); }
+    broadcast('audio', audioStatus());
+    return send(res, 204);
+  }
   if (p === '/api/status' && M === 'GET') return send(res, 200, liveStatus());
   if (p === '/api/scanner/ports/refresh' && M === 'POST') return send(res, 200, liveStatus());
   if (p === '/api/scanner/connect' && M === 'POST') { if (json.port) state.port = json.port; state.conn = 'connected'; pushStatus(); return send(res, 200, liveStatus()); }
@@ -320,7 +475,7 @@ function route(req, res, p, q, json) {
   }
   const cm = /^\/clips\/([0-9a-f]{16})\.wav$/.exec(p);
   if (cm && (M === 'GET' || M === 'HEAD')) {
-    const wav = makeWav(cm[1]);
+    const wav = cm[1].startsWith('aa') ? speechWav(cm[1]) : makeWav(cm[1]);
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     const base = { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400' };
     if (range) {
@@ -356,6 +511,7 @@ setInterval(() => {
   if (state.conn !== 'connected') return;
   if (openHit && Math.random() < 0.6) {
     openHit.end = iso(now()); openHit.durationSeconds = (Date.parse(openHit.end) - Date.parse(openHit.start)) / 1000;
+    if (audio.recording && audioStatus().running && !openHit.clipURL && Math.random() < 0.7) openHit.clipURL = hitClipURL();
     broadcast('hit', { op: 'update', hit: openHit });
     return;
   }
@@ -372,7 +528,8 @@ setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 15000);
 for (let i = 0; i < 30; i++) {
   const ch = CHANNELS[i % CHANNELS.length];
   hits.push({ id: 'seed-' + i, start: iso(now() - (i + 1) * 60e3), end: iso(now() - (i + 1) * 60e3 + 4000), durationSeconds: 4,
-    system: SYSTEM, department: ch[0], channel: ch[1], frequency: '853.2125', tgid: ch[2], unitID: i % 2 ? '' : '777', site: SITE });
+    system: SYSTEM, department: ch[0], channel: ch[1], frequency: '853.2125', tgid: ch[2], unitID: i % 2 ? '' : '777', site: SITE,
+    clipURL: i % 3 === 0 ? hitClipURL() : undefined });
 }
 log('info', 'Mock server started');
 

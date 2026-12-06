@@ -53,6 +53,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSMicrophoneUsageDescription</key><string>ScannerDeck listens to the scanner's audio from your USB audio input to play it, stream it to Web Access and record each call.</string>
     <key>NSLocalNetworkUsageDescription</key><string>ScannerDeck serves its web interface to devices on your network when you turn on Web Access.</string>
 </dict>
 </plist>
@@ -68,7 +69,21 @@ CANDIDATES=(${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/n
 SIGNED=""
 # RELEASE=1 adds the hardened runtime and a secure timestamp, both required for notarization.
 SIGN_FLAGS=()
-[[ "${RELEASE:-0}" == 1 ]] && SIGN_FLAGS=(--options runtime --timestamp)
+if [[ "${RELEASE:-0}" == 1 ]]; then
+    # The hardened runtime blocks audio input unless the app is entitled to it (live audio
+    # from the scanner's USB line input). Local builds aren't hardened and don't need it.
+    ENTITLEMENTS="$(mktemp -d)/ScannerDeck.entitlements"
+    cat > "$ENTITLEMENTS" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key><true/>
+</dict>
+</plist>
+ENT
+    SIGN_FLAGS=(--options runtime --timestamp --entitlements "$ENTITLEMENTS")
+fi
 KEY_LOCKED=""
 for ID in $CANDIDATES; do
     if ! SIGN_OUT="$(codesign --force --sign "$ID" --identifier local.scannerdeck $SIGN_FLAGS "$APP" 2>&1)"; then

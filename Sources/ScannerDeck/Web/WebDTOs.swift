@@ -178,8 +178,14 @@ struct HitDTO: Encodable {
     var tgid: String
     var unitID: String
     var site: String
+    /// `/clips/<id>.wav` when the call was recorded from the live audio input.
+    var clipURL: String?
 
-    init(_ h: HitRecord) {
+    init(_ h: HitRecord, clips: ClipCatalog? = nil) {
+        if let clip = h.clip, let clips {
+            let id = clips.id(for: clip)
+            if clips.url(for: id) != nil { clipURL = "/clips/\(id).wav" }
+        }
         id = h.id.uuidString
         start = h.start
         end = h.end
