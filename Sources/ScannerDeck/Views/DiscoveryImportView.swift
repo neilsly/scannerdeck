@@ -221,7 +221,8 @@ struct StartDiscoverySheet: View {
             .padding(.leading, 26)
 
             section("2. Or log live while connected", "cable.connector") {
-                Text("With Record on, every trunked call heard while ScannerDeck is connected in Serial Port mode is saved. Put the system in ID Search on the scanner so it stops on talkgroups that aren't in your favorites.")
+                Text("With Record on, every trunked call heard while ScannerDeck is connected in Serial Port mode is saved. Starting turns on ID Search for the system being scanned, so the scanner also stops on talkgroups that aren't in your favorites.")
+                idSearchStatus
             }
 
             Text("Talkgroups heard on more than one day are marked Regular; one short burst is marked Visiting. Fully encrypted talkgroups are shown but can't be added to favorites.")
@@ -232,12 +233,36 @@ struct StartDiscoverySheet: View {
                 Button(scanner.isConnected ? "Start Live Logging" : "Connect & Log Live") {
                     activity.recording = true
                     if !scanner.isConnected { scanner.connect() }
+                    Task {
+                        // Connecting takes a moment; wait for the first status before toggling.
+                        for _ in 0 ..< 50 where scanner.info == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                        _ = await scanner.setIDSearch(true)
+                    }
                     dismiss()
                 }
             }
         }
         .padding(24)
         .frame(width: 560)
+    }
+
+    @ViewBuilder private var idSearchStatus: some View {
+        HStack(spacing: 8) {
+            switch scanner.idSearch {
+            case true?: Label("ID Search is on", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case false?: Label("ID Scan: only stops on favorites", systemImage: "circle").foregroundStyle(.secondary)
+            case nil: Label("ID Search: not known yet", systemImage: "questionmark.circle").foregroundStyle(.secondary)
+            }
+            if scanner.isConnected, scanner.info?.isTrunked == true {
+                Button(scanner.idSearch == true ? "Turn Off" : "Turn On ID Search") {
+                    let want = scanner.idSearch != true
+                    Task { _ = await scanner.setIDSearch(want) }
+                }
+                .controlSize(.small)
+            }
+        }
+        .font(.callout)
+        .padding(.top, 2)
     }
 
     private func section<C: View>(_ title: String, _ icon: String, @ViewBuilder _ content: () -> C) -> some View {

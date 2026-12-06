@@ -48,6 +48,24 @@ public struct ScannerInfo: Equatable, Sendable {
         return (popup + displayText).contains { $0.localizedCaseInsensitiveContains("Select USB mode") }
     }
 
+    /// Whether the trunked system is in ID Search (stops on every talkgroup) rather than ID Scan
+    /// (only programmed ones), from the display: "ID Searching..." / "ID Scanning..." while
+    /// idle, or the "<system> ID Search On/Off" popup right after toggling. nil when the
+    /// display doesn't say (e.g. on a call).
+    public var idSearch: Bool? {
+        let popup = elements.filter { $0.name == "PopupScreen" }.flatMap { $0.attributes.values }
+        for text in (popup + displayText).reversed() {
+            let t = text.lowercased()
+            if t.contains("id search on") || t.contains("id searching") { return true }
+            if t.contains("id search off") || t.contains("id scanning") { return false }
+        }
+        return nil
+    }
+
+    public var isTrunked: Bool {
+        mode.localizedCaseInsensitiveContains("trunk") || (systemType ?? "").localizedCaseInsensitiveContains("trunk")
+    }
+
     public var favoritesListName: String? { value("MonitorList", "Name") }
     public var systemName: String? { value("System", "Name") }
     public var systemType: String? { value("System", "SystemType") }

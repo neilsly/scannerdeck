@@ -43,6 +43,8 @@ final class ScannerController: ObservableObject {
     @Published private(set) var info: ScannerInfo?
     /// The menu screen (items + selection) while the scanner is in its menu; nil otherwise.
     @Published private(set) var menu: MenuStatus?
+    /// ID Search (true) or ID Scan (false) for the trunked system, as last shown on the display.
+    @Published private(set) var idSearch: Bool?
     @Published private(set) var lastUpdate: Date?
     @Published var hits: [HitRecord] = []
     @Published private(set) var console: [ConsoleLine] = []
@@ -166,6 +168,34 @@ final class ScannerController: ObservableObject {
                 MainActor.assumeIsolated { self?.requestMenu(force: true) }
             }
         }
+    }
+
+    enum IDSearchResult: Equatable { case done, alreadySet, notTrunked, notConnected, unconfirmed }
+
+    /// Switches the trunked system being scanned to ID Search (stop on every talkgroup) or ID
+    /// Scan. The scanner toggles it with Func then E/Yes and shows "<system> ID Search On/Off",
+    /// so press, read the popup, and press again if it landed the wrong way.
+    func setIDSearch(_ on: Bool) async -> IDSearchResult {
+        guard isConnected else { return .notConnected }
+        guard let info, info.isTrunked, !info.isInMenu else { return .notTrunked }
+        if idSearch == on { return .alreadySet }
+        for _ in 0 ..< 2 {
+            idSearch = nil
+            press(.function)
+            try? await Task.sleep(for: .milliseconds(300))
+            press(.enter)
+            for _ in 0 ..< 30 { // up to 3 s for the popup
+                try? await Task.sleep(for: .milliseconds(100))
+                if let s = idSearch {
+                    if s == on {
+                        log(.info, "ID Search \(on ? "on" : "off") for \(info.systemName ?? "the system")")
+                        return .done
+                    }
+                    break
+                }
+            }
+        }
+        return .unconfirmed
     }
 
     /// Sends `MSI` unless one is already waiting for an answer (answers can be lost while
@@ -319,6 +349,7 @@ final class ScannerController: ObservableObject {
                     send(ScannerCommand.chooseSerialPort) // answer the boot-time USB prompt
                 }
                 self.info = info
+                if let s = info.idSearch { idSearch = s }
                 lastUpdate = Date()
                 stallRestarts = 0
                 updateHits(with: info)

@@ -162,4 +162,22 @@ final class MenuStatusTests: XCTestCase {
         guard case let .menu(next) = framer.feed(Data(full.utf8)).first else { return XCTFail() }
         XCTAssertEqual(next.items.count, 100)
     }
+
+    /// ID Search state from the display, as the SDS100 showed it after Func, E/Yes.
+    func testIDSearchFromDisplay() throws {
+        func info(_ text: String) throws -> ScannerInfo {
+            try XCTUnwrap(ScannerInfo(xml: """
+            <ScannerInfo Mode="Trunk Scan" V_Screen="trunk_scan">
+              <System Name="MPSCS" SystemType="P25 Trunk" />
+              <ViewDescription><InfoArea1 Text="\(text)" /></ViewDescription>
+            </ScannerInfo>
+            """))
+        }
+        XCTAssertEqual(try info("ID Scanning...").idSearch, false)
+        XCTAssertEqual(try info("ID Searching...").idSearch, true)
+        XCTAssertEqual(try info("Michigan's Public Safety Communications System (MPSCS)&#13;ID Search On").idSearch, true)
+        XCTAssertEqual(try info("MPSCS&#13;ID Search Off").idSearch, false)
+        XCTAssertNil(try info("Fire East").idSearch)
+        XCTAssertTrue(try info("x").isTrunked)
+    }
 }
