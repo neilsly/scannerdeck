@@ -110,6 +110,9 @@ final class AudioStore: ObservableObject {
     private var appObservers: [NSObjectProtocol] = []
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var restartTask: Task<Void, Never>?
+    /// Recent automatic restarts, to stop a restart loop (see `scheduleRestart`).
+    private var recentRestarts: [Date] = []
+    private var restartsPaused = false
     private var recorderTask: Task<Void, Never>?
     private var monitorRestartTask: Task<Void, Never>?
 
@@ -273,9 +276,21 @@ final class AudioStore: ObservableObject {
             fail("Couldn't start audio input from \(dev.name): \(error.localizedDescription)")
             return
         }
+        // AVAudioEngine posts one configuration change right after starting on a device other
+        // than the default output (seen with the CUBILUX Line IN): it keeps running with the
+        // same format and audio keeps flowing. Rebuilding on that notification restarted the
+        // input twice a second forever, so only restart when the engine really stopped or the
+        // device's format changed.
         engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                                                queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleRestart("audio configuration changed") }
+                                                                queue: .main) { [weak self, weak engine] _ in
+            MainActor.assumeIsolated {
+                guard let self, let engine, self.engine === engine else { return }
+                let now = engine.inputNode.inputFormat(forBus: 0)
+                if engine.isRunning, now.sampleRate == hardware.sampleRate, now.channelCount == hardware.channelCount {
+                    return
+                }
+                self.scheduleRestart("audio configuration changed: running \(engine.isRunning), \(Self.describe(now))")
+            }
         }
         self.engine = engine
         self.pipeline = pipeline
@@ -323,6 +338,26 @@ final class AudioStore: ObservableObject {
     /// Debounced restart: devices and configuration changes tend to arrive in bursts.
     private func scheduleRestart(_ reason: String) {
         guard attached else { return }
+        // Safety net against a restart loop: at most 5 automatic restarts per minute, then
+        // one retry a minute later.
+        let now = Date()
+        recentRestarts.removeAll { now.timeIntervalSince($0) > 60 }
+        if recentRestarts.count >= 5 {
+            guard !restartsPaused else { return }
+            restartsPaused = true
+            log("Audio input keeps restarting (\(reason)); pausing automatic restarts for a minute")
+            restartTask?.cancel()
+            restartTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                self.restartsPaused = false
+                self.recentRestarts.removeAll()
+                self.log("Retrying audio input")
+                self.start()
+            }
+            return
+        }
+        recentRestarts.append(now)
         restartTask?.cancel()
         restartTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -610,8 +645,13 @@ final class MonitorPlayer {
         engine.prepare()
         try engine.start()
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                                          queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.onConfigurationChange?() }
+                                                          queue: .main) { [weak self, weak engine] _ in
+            // Ignore the notification AVAudioEngine can post right after starting while it
+            // keeps playing; rebuild only when it actually stopped (e.g. the output changed).
+            MainActor.assumeIsolated {
+                guard engine?.isRunning != true else { return }
+                self?.onConfigurationChange?()
+            }
         }
         self.engine = engine
         sampleRate = rate
