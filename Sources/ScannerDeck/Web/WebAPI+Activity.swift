@@ -94,8 +94,10 @@ extension WebAPI {
         let dtos = zip(urls, infos).map { url, info -> ClipDTO in
             let id = catalog.id(for: url)
             let duration = info.info.map { ($0.duration * 100).rounded() / 100 }
+            var run = DiscoveryLog.clipRunName(url)
+            if run.isEmpty, url.lastPathComponent.hasPrefix("LIVE_") { run = "Live" } // as in ClipsWindow
             return ClipDTO(id: id, url: "/clips/\(id).wav", time: DiscoveryLog.clipTime(url), durationSeconds: duration,
-                           run: DiscoveryLog.clipRunName(url), sizeBytes: info.size, mime: "audio/wav")
+                           run: run, sizeBytes: info.size, mime: "audio/wav")
         }
         return .json(ClipListDTO(system: system, site: site, tgid: tgid, name: name, clips: dtos))
     }

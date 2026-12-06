@@ -18,21 +18,20 @@ public enum AudioInputChoice {
     public static let preferredNameFragment = "Line"
 
     /// The device to use:
-    /// 1. the saved choice (`savedUID`) when that device is connected;
-    /// 2. else the first device whose name contains `preferredNameFragment` (case-insensitive);
-    /// 3. else the system default input when it's in the list;
-    /// 4. else the first device; nil when there are none.
+    /// 1. a saved choice (`savedUID`) when that device is connected, else nil: wait for it
+    ///    to come back rather than switch to another input;
+    /// 2. automatic (no saved choice): the first device whose name contains
+    ///    `preferredNameFragment` (case-insensitive), else nil.
     ///
-    /// A saved choice that isn't connected is skipped but not forgotten by the caller, so it
-    /// is used again when the device comes back.
-    public static func choose(_ devices: [Candidate], savedUID: String?, systemDefaultUID: String?,
+    /// It never falls back to the system default input on its own: that's usually the Mac's
+    /// microphone, and room audio would be recorded as calls and streamed to web listeners.
+    /// Any other device can be chosen explicitly in Settings.
+    public static func choose(_ devices: [Candidate], savedUID: String?, systemDefaultUID: String? = nil,
                               preferredNameFragment: String = preferredNameFragment) -> String? {
-        if let savedUID, !savedUID.isEmpty, devices.contains(where: { $0.uid == savedUID }) { return savedUID }
-        if !preferredNameFragment.isEmpty,
-           let line = devices.first(where: { $0.name.range(of: preferredNameFragment, options: .caseInsensitive) != nil }) {
-            return line.uid
+        if let savedUID, !savedUID.isEmpty {
+            return devices.contains(where: { $0.uid == savedUID }) ? savedUID : nil
         }
-        if let systemDefaultUID, devices.contains(where: { $0.uid == systemDefaultUID }) { return systemDefaultUID }
-        return devices.first?.uid
+        guard !preferredNameFragment.isEmpty else { return nil }
+        return devices.first(where: { $0.name.range(of: preferredNameFragment, options: .caseInsensitive) != nil })?.uid
     }
 }

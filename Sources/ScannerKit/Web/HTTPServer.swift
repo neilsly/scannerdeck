@@ -350,13 +350,24 @@ public final class HTTPServer: @unchecked Sendable {
         let queue = queue
         c.streamTask = Task { [weak c] in
             let source = makeSource()
-            for await data in source {
+            var chunks = source.makeAsyncIterator()
+            while let data = await chunks.next() {
                 guard !data.isEmpty else { continue }
-                guard let conn = c else { break }
-                let ok: Bool = await withCheckedContinuation { cont in
-                    queue.async { conn.send(HTTPStreamBody.chunk(data)) { ok in cont.resume(returning: ok) } }
+                var ok = false
+                if let conn = c {
+                    ok = await withCheckedContinuation { cont in
+                        queue.async { conn.send(HTTPStreamBody.chunk(data)) { ok in cont.resume(returning: ok) } }
+                    }
                 }
-                if !ok || Task.isCancelled { break }
+                if !ok || Task.isCancelled {
+                    // Leaving early. An AsyncStream only runs its `onTermination` when it's
+                    // finished or its reader is cancelled *inside* `next()`; just dropping the
+                    // iterator would leave the producer (e.g. a LiveAudioHub listener) subscribed
+                    // forever. Cancel and ask once more so it terminates.
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    _ = await chunks.next()
+                    break
+                }
             }
             // Source finished (or the client went away): end the chunked body.
             queue.async { [weak c] in

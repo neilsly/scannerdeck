@@ -20,14 +20,17 @@ final class AudioInputChoiceTests: XCTestCase {
         XCTAssertEqual(AudioInputChoice.choose([builtIn, line, other], savedUID: "USB-2", systemDefaultUID: nil), "USB-2")
     }
 
-    func testMissingSavedChoiceFallsBackToLine() {
-        XCTAssertEqual(AudioInputChoice.choose([builtIn, line], savedUID: "gone", systemDefaultUID: "BuiltInMic"), "USB-1")
+    /// An unplugged saved device means "wait for it", never "use something else".
+    func testMissingSavedChoiceWaits() {
+        XCTAssertNil(AudioInputChoice.choose([builtIn, line], savedUID: "gone", systemDefaultUID: "BuiltInMic"))
     }
 
-    func testFallsBackToSystemDefaultThenFirst() {
-        XCTAssertEqual(AudioInputChoice.choose([builtIn, other], savedUID: nil, systemDefaultUID: "USB-2"), "USB-2")
-        XCTAssertEqual(AudioInputChoice.choose([builtIn, other], savedUID: "", systemDefaultUID: "missing"), "BuiltInMic")
+    /// Automatic never picks the Mac's microphone (or any non-Line device) on its own.
+    func testAutomaticNeverFallsBackToMicrophone() {
+        XCTAssertNil(AudioInputChoice.choose([builtIn, other], savedUID: nil, systemDefaultUID: "BuiltInMic"))
+        XCTAssertNil(AudioInputChoice.choose([builtIn], savedUID: "", systemDefaultUID: "BuiltInMic"))
         XCTAssertNil(AudioInputChoice.choose([], savedUID: "USB-1", systemDefaultUID: "USB-1"))
+        XCTAssertEqual(AudioInputChoice.choose([builtIn, other], savedUID: "BuiltInMic"), "BuiltInMic", "explicit choice is honoured")
     }
 }
 

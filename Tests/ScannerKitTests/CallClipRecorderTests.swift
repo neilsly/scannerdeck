@@ -17,7 +17,7 @@ final class CallClipRecorderTests: XCTestCase {
 
         static let t0 = Date(timeIntervalSince1970: 1_780_000_000) // 2026-05-28 20:26:40 UTC
 
-        init(rate: Double = 16000, config: CallClipRecorder.Configuration = .init()) {
+        init(rate: Double = 16000, config: CallClipRecorder.Configuration = .init(preRoll: 0.5)) {
             root = FileManager.default.temporaryDirectory.appendingPathComponent("rec-\(UUID().uuidString)")
             self.rate = rate
             block = Int(rate / 10)
@@ -157,7 +157,7 @@ final class CallClipRecorderTests: XCTestCase {
     }
 
     func testMaxLengthRollsOver() {
-        let h = Harness(config: .init(maxDuration: 2))
+        let h = Harness(config: .init(preRoll: 0.5, maxDuration: 2))
         h.feed(2)
         h.start()
         h.feed(4.5)
@@ -267,6 +267,40 @@ final class CallClipRecorderTests: XCTestCase {
         XCTAssertEqual(h.clips.count, 1)
     }
 
+    func testWriteErrorClosesClipInsteadOfFailingEveryBlock() throws {
+        let h = Harness()
+        final class Box: @unchecked Sendable { let lock = NSLock(); var errors = 0 }
+        let box = Box()
+        h.recorder.onError = { _ in box.lock.withLock { box.errors += 1 } }
+        // Simulate a full disk: files can't grow past 64 KB (≈ 2 s of 16 kHz PCM16).
+        var old = rlimit()
+        getrlimit(RLIMIT_FSIZE, &old)
+        let oldHandler = signal(SIGXFSZ, SIG_IGN)
+        var small = old
+        small.rlim_cur = 64 * 1024
+        guard setrlimit(RLIMIT_FSIZE, &small) == 0 else { throw XCTSkip("can't set RLIMIT_FSIZE") }
+        h.feed(1)
+        h.start()
+        h.feed(6) // ≈ 60 blocks after the file is full
+        h.end()
+        h.feed(1)
+        h.recorder.waitUntilIdle()
+        setrlimit(RLIMIT_FSIZE, &old)
+        signal(SIGXFSZ, oldHandler)
+        let errors = box.lock.withLock { box.errors }
+        XCTAssertGreaterThan(errors, 0)
+        XCTAssertLessThanOrEqual(errors, 3, "an error for every block")
+        XCTAssertFalse(h.recorder.isRecording)
+        // What was written before the disk filled up is kept as a clip.
+        XCTAssertEqual(h.clips.count, 1)
+        // And recording works again once there's room.
+        h.start("2102")
+        h.feed(2)
+        h.end()
+        h.feed(1)
+        XCTAssertEqual(h.clips.map(\.info.tgid), ["2101", "2102"])
+    }
+
     func testConcurrentAppendAndEvents() {
         let h = Harness(rate: 48000, config: .init(minDuration: 0))
         let audio = DispatchQueue(label: "audio")
@@ -317,5 +351,11 @@ final class ClipPathsTests: XCTestCase {
         XCTAssertEqual(DiscoveryLog.clipTime(url, timeZone: utc), t)
         XCTAssertEqual(DiscoveryLog.clipRunName(url), "")
         XCTAssertEqual(ClipPaths.directory(clipsRoot: root, system: "a/b", site: nil).path, "/clips/a-b")
+    }
+
+    /// Call starts are seen up to ~0.8 s late (status push interval + scanner delay), so the
+    /// default pre-roll keeps a full second.
+    func testDefaultPreRollIsOneSecond() {
+        XCTAssertEqual(CallClipRecorder.Configuration().preRoll, 1.0)
     }
 }

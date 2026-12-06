@@ -215,8 +215,8 @@ final class AudioStore: ObservableObject {
         }
     }
 
-    /// The device to capture: the saved choice if connected, else the first "Line" input,
-    /// else the system default input.
+    /// The device to capture (see `AudioInputChoice`): the saved choice while it's connected,
+    /// or automatically the first "Line" input. Never the Mac's microphone unless chosen.
     private func resolvedDevice(in list: [AudioInputDevice]) -> AudioInputDevice? {
         let defaultUID = AudioDevices.defaultInputID().flatMap(AudioDevices.uid(of:))
         let uid = AudioInputChoice.choose(list.map { .init(uid: $0.uid, name: $0.name) },
@@ -230,7 +230,9 @@ final class AudioStore: ObservableObject {
         devices = AudioDevices.inputDevices()
         guard let dev = resolvedDevice(in: devices) else {
             device = nil
-            fail("No audio input device found. Connect the scanner's USB audio interface.")
+            fail(inputUID.isEmpty
+                ? "No line input found. Connect the scanner's USB audio interface, or choose an input in Settings ▸ Audio."
+                : "The chosen audio input isn't connected. Reconnect it, or choose another in Settings ▸ Audio.")
             return
         }
         device = dev

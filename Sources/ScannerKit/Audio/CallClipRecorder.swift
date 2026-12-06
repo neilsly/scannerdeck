@@ -41,7 +41,7 @@ struct SampleRing {
 /// Feed it the live mono audio with `append(samples:at:)` (any rate; it resamples to
 /// `recordRate`) and the scanner's call events with `callStarted(_:at:)` / `callEnded(at:)`.
 ///
-/// - A pre-roll ring buffer (`preRoll`, default 0.5 s) is prepended to each clip, because the
+/// - A pre-roll ring buffer (`preRoll`, default 1 s) is prepended to each clip, because the
 ///   scanner's status lags its audio a little.
 /// - After `callEnded` the clip keeps recording for `postRoll` (default 0.7 s). A new call
 ///   on the same system + tgid within the post-roll continues the same clip; a different
@@ -111,13 +111,13 @@ public final class CallClipRecorder: @unchecked Sendable {
     }
 
     public struct Configuration: Equatable, Sendable {
-        public var preRoll: TimeInterval = 0.5
+        public var preRoll: TimeInterval = 1.0
         public var postRoll: TimeInterval = 0.7
         public var maxDuration: TimeInterval = 300
         public var minDuration: TimeInterval = 0.8
         public var recordRate: Int = 16000
 
-        public init(preRoll: TimeInterval = 0.5, postRoll: TimeInterval = 0.7, maxDuration: TimeInterval = 300,
+        public init(preRoll: TimeInterval = 1.0, postRoll: TimeInterval = 0.7, maxDuration: TimeInterval = 300,
                     minDuration: TimeInterval = 0.8, recordRate: Int = 16000) {
             self.preRoll = preRoll
             self.postRoll = postRoll
@@ -268,10 +268,20 @@ public final class CallClipRecorder: @unchecked Sendable {
             limit = max(0, limit)
             if limit > 0 {
                 let slice = samples[offset ..< offset + limit]
-                do { try c.writer.write(slice) } catch { report(error) }
+                var failed = false
+                do { try c.writer.write(slice) } catch {
+                    report(error)
+                    failed = true
+                }
                 ring.append(contentsOf: slice)
                 position += limit
                 offset += limit
+                if failed {
+                    // E.g. the disk is full: keep what was written and stop, rather than
+                    // failing (and reporting) again for every block of the rest of the call.
+                    closeClip()
+                    continue
+                }
             }
             if let end = c.endPos, position >= end {
                 closeClip()

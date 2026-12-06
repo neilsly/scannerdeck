@@ -202,7 +202,7 @@ public enum DiscoveryLog {
     /// A trailing collision suffix (`LIVE_56-19-01_04-12-2026_2.wav`) is ignored.
     public static func clipTime(_ url: URL, timeZone: TimeZone = .current) -> Date? {
         var parts = url.deletingPathExtension().lastPathComponent.split(whereSeparator: { $0 == "-" || $0 == "_" }).compactMap { Int($0) }
-        if parts.count == 7 { parts.removeLast() }
+        if parts.count == 7, parts[5] >= 1000 { parts.removeLast() } // year, then a collision number
         guard parts.count == 6 else { return nil }
         var c = DateComponents()
         c.second = parts[0]; c.minute = parts[1]; c.hour = parts[2]

@@ -150,7 +150,7 @@ struct AudioSettings: View {
         ScrollView {
             Form {
                 Picker("Input", selection: $audio.inputUID) {
-                    Text("Automatic (a \"Line\" input, else the system default)").tag("")
+                    Text("Automatic (the first \"Line\" input)").tag("")
                     ForEach(audio.devices) { d in
                         Text("\(d.name) — \(d.inputChannels) ch, \(Int(d.sampleRate)) Hz").tag(d.uid)
                     }

@@ -117,4 +117,20 @@ final class DiscoveryLogTests: XCTestCase {
         XCTAssertFalse(run.calls.isEmpty)
         XCTAssertEqual(run.callRecords().count, run.calls.count)
     }
+
+    func testClipTimeCollisionSuffixAndNumericRunPrefix() {
+        let utc = TimeZone(identifier: "UTC")!
+        var c = DateComponents()
+        c.year = 2026; c.month = 12; c.day = 4; c.hour = 1; c.minute = 19; c.second = 56
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = utc
+        let t = cal.date(from: c)!
+        func time(_ name: String) -> Date? { DiscoveryLog.clipTime(URL(fileURLWithPath: "/c/\(name)"), timeZone: utc) }
+        XCTAssertEqual(time("56-19-01_04-12-2026.wav"), t)
+        XCTAssertEqual(time("LIVE_56-19-01_04-12-2026.wav"), t)
+        XCTAssertEqual(time("LIVE_56-19-01_04-12-2026_2.wav"), t, "collision suffix ignored")
+        XCTAssertEqual(time("A_RUN0002_56-19-01_04-12-2026.wav"), t)
+        // A run name that is itself a number must not shift the fields (it used to give no time; never a wrong one).
+        XCTAssertNil(time("7_56-19-01_04-12-2026.wav"))
+    }
 }
