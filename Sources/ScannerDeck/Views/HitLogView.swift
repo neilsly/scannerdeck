@@ -37,7 +37,19 @@ struct HitLogView: View {
                 .width(50)
             TableColumn("System", value: \.system)
             TableColumn("Department", value: \.department)
-            TableColumn("Channel") { h in Text(h.channel).bold() }
+            TableColumn("Channel") { h in
+                HStack(spacing: 4) {
+                    Text(h.channel).bold()
+                    if h.nameFromRR {
+                        Text("RR")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                            .foregroundStyle(.secondary)
+                            .help("Not in your favorites: name from RadioReference")
+                    }
+                }
+            }
             TableColumn("Freq", value: \.frequency).width(min: 80, ideal: 100)
             TableColumn("TGID", value: \.tgid).width(min: 60, ideal: 80)
             TableColumn("Unit ID", value: \.unitID).width(min: 60, ideal: 80)

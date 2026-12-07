@@ -1359,6 +1359,13 @@ enum WebAssetSources {
       hit.channel || (hit.tgid ? 'TGID ' + hit.tgid : hit.frequency) || 'Call');
   }
 
+  /** "RR" tag for hits named from RadioReference (talkgroup not in favorites). */
+  function rrTag(hit) {
+    return hit && hit.nameFromRR
+      ? h('span', { class: 'rr-tag', title: 'Not in your favorites: name from RadioReference' }, 'RR')
+      : null;
+  }
+
   function hitClipButton(hit) {
     if (!hit.clipURL) return null;
     const playing = Player.isKey('hit:' + hit.id);
@@ -1980,7 +1987,7 @@ enum WebAssetSources {
       for (const hit of list) {
         recentBody.appendChild(h('div', { class: 'recent-row' },
           h('span', { class: 'r-time mono' }, fmtTime(hit.start)),
-          h('span', { class: 'r-chan' }, hitClipButton(hit), hit.channel || '—'),
+          h('span', { class: 'r-chan' }, hitClipButton(hit), hit.channel || '—', rrTag(hit)),
           h('span', { class: 'r-dept muted' }, hit.department),
           h('span', { class: 'r-id mono' }, hit.tgid ? hit.tgid : hit.frequency),
           h('span', { class: 'r-dur mono muted' }, Math.round(hit.durationSeconds || 0) + 's')));
@@ -2088,7 +2095,7 @@ enum WebAssetSources {
           td('Dur', (Number(hit.durationSeconds) || 0).toFixed(1) + 's', 'c-dur mono'),
           td('System', hit.system, 'c-sys'),
           td('Department', hit.department, 'c-dept'),
-          td('Channel', [hitClipButton(hit), hit.channel], 'c-chan'),
+          td('Channel', [hitClipButton(hit), hit.channel, rrTag(hit)], 'c-chan'),
           td('Freq', hit.frequency, 'c-freq mono'),
           td('TGID', hit.tgid, 'c-tgid mono'),
           td('Unit ID', hit.unitID, 'c-uid mono'),
@@ -3932,6 +3939,20 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
   .cl-time { display: none; }
 
   .run-head .btn { min-width: 96px; }
+}
+
+/* "RR": hit named from RadioReference (talkgroup not in favorites). */
+.rr-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  vertical-align: middle;
+  color: var(--fg-2);
+  background: var(--bg-sunken);
 }
 """##
 

@@ -780,3 +780,17 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
 
   .run-head .btn { min-width: 96px; }
 }
+
+/* "RR": hit named from RadioReference (talkgroup not in favorites). */
+.rr-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  vertical-align: middle;
+  color: var(--fg-2);
+  background: var(--bg-sunken);
+}

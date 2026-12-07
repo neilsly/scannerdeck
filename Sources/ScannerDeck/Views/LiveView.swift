@@ -101,6 +101,13 @@ struct USBModeMenu: View {
 struct ScannerDisplay: View {
     let info: ScannerInfo?
     let connected: Bool
+    @EnvironmentObject private var activity: ActivityStore
+
+    /// RadioReference's name when the scanner only shows a TGID (ID Search, not in favorites).
+    private var rrName: RRTalkgroupNames.Entry? {
+        guard let info, info.channelName == nil, let tgid = info.tgid, let system = info.systemName else { return nil }
+        return activity.talkgroupName(system: system, tgid: tgid)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -119,10 +126,10 @@ struct ScannerDisplay: View {
             }
             Text(info?.systemName ?? " ")
                 .font(.title3.weight(.medium))
-            Text(info?.departmentName ?? " ")
+            Text(info?.departmentName ?? rrName?.description ?? " ")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            Text(info?.channelName ?? " ")
+            Text(info?.channelName ?? rrName.map { "\($0.name) · RR" } ?? " ")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundStyle(info?.signal ?? 0 > 0 ? Color.accentColor : Color.primary)
                 .lineLimit(1)

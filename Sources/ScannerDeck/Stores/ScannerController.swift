@@ -14,6 +14,8 @@ struct HitRecord: Identifiable, Hashable {
     var tgid: String
     var unitID: String
     var site: String
+    /// Channel/department came from RadioReference (the scanner only gave a TGID).
+    var nameFromRR = false
     /// The live recording of this transmission (`LIVE_….wav`), once its clip is finished.
     var clip: URL?
 
@@ -75,6 +77,10 @@ final class ScannerController: ObservableObject {
     private var activeHitKey: String?
     /// Receives finished trunked calls for site activity discovery.
     weak var activity: ActivityStore?
+    /// Called when the scanner starts scanning a trunked system (by name), so its
+    /// RadioReference talkgroup names can be fetched ahead of ID Search hits.
+    var onTrunkedSystemSeen: ((String) -> Void)?
+    private var lastTrunkedSystem: String?
     /// Records live audio of trunked calls (start/end of each hit). Also how the web layer can
     /// reach the audio store.
     weak var audio: AudioStore?
@@ -168,6 +174,24 @@ final class ScannerController: ObservableObject {
                 MainActor.assumeIsolated { self?.requestMenu(force: true) }
             }
         }
+    }
+
+    /// Names hits that only have a TGID ("TGID 11806") once RadioReference names arrive.
+    /// The open hit keeps its key, so it carries on as the same transmission.
+    func applyTalkgroupNames() {
+        guard let activity else { return }
+        var changed = false
+        var updated = hits
+        for i in updated.indices where !updated[i].nameFromRR {
+            let h = updated[i]
+            guard h.channel == "TGID \(CallRecord.normalize(tgid: h.tgid))",
+                  let rr = activity.talkgroupName(system: h.system, tgid: h.tgid) else { continue }
+            updated[i].channel = rr.name
+            if updated[i].department.isEmpty { updated[i].department = rr.description }
+            updated[i].nameFromRR = true
+            changed = true
+        }
+        if changed { hits = updated }
     }
 
     enum IDSearchResult: Equatable { case done, alreadySet, notTrunked, notConnected, unconfirmed }
@@ -350,6 +374,10 @@ final class ScannerController: ObservableObject {
                 }
                 self.info = info
                 if let s = info.idSearch { idSearch = s }
+                if info.isTrunked, let system = info.systemName, system != lastTrunkedSystem {
+                    lastTrunkedSystem = system
+                    onTrunkedSystemSeen?(system)
+                }
                 lastUpdate = Date()
                 stallRestarts = 0
                 updateHits(with: info)
@@ -428,14 +456,20 @@ final class ScannerController: ObservableObject {
     }
 
     private func updateHits(with info: ScannerInfo) {
-        // In ID Search, talkgroups that aren't in favorites have no name, only a TGID.
-        let channel = info.channelName ?? info.tgid.map { "TGID \(CallRecord.normalize(tgid: $0))" }
+        // In ID Search, talkgroups that aren't in favorites have no name, only a TGID: name
+        // them from the cached RadioReference table when possible.
+        let rr = info.channelName == nil
+            ? info.tgid.flatMap { tg in info.systemName.flatMap { activity?.talkgroupName(system: $0, tgid: tg) } }
+            : nil
+        let channel = info.channelName ?? rr.map(\.name) ?? info.tgid.map { "TGID \(CallRecord.normalize(tgid: $0))" }
         guard info.signal > 0, info.isOnChannel, let channel else {
             if activeHitKey != nil { closeOpenHit() }
             activeHitKey = nil
             return
         }
-        let key = [info.systemName, info.departmentName, channel, info.tgid, info.frequency]
+        // Trunked hits are identified by TGID, not by name: a RadioReference name can arrive
+        // mid-call and mustn't split it into two hits.
+        let key = [info.systemName, info.departmentName, info.tgid == nil ? channel : nil, info.tgid, info.frequency]
             .map { $0 ?? "" }.joined(separator: "|")
         let now = Date()
         if key == activeHitKey, let last = hits.indices.first {
@@ -445,10 +479,11 @@ final class ScannerController: ObservableObject {
         }
         if activeHitKey != nil { finishHit() }
         activeHitKey = key
-        let hit = HitRecord(start: now, end: now,
-                            system: info.systemName ?? "", department: info.departmentName ?? "",
+        var hit = HitRecord(start: now, end: now,
+                            system: info.systemName ?? "", department: info.departmentName ?? rr.map(\.description) ?? "",
                             channel: channel, frequency: info.frequency ?? "", tgid: info.tgid ?? "",
                             unitID: info.unitID ?? "", site: info.siteName ?? "")
+        hit.nameFromRR = rr != nil
         hits.insert(hit, at: 0)
         if hits.count > 5000 { hits.removeLast(hits.count - 5000) }
         if CallRecord.isTalkgroupID(hit.tgid) { audio?.callStarted(hit) }

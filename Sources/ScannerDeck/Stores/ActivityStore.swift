@@ -17,6 +17,13 @@ final class ActivityStore: ObservableObject {
     @Published private(set) var rrSystemIDs: [String: Int] =
         UserDefaults.standard.dictionary(forKey: ActivityStore.rrMatchKey) as? [String: Int] ?? [:]
     @Published private(set) var catalogs: [Int: RRTrunkCatalog] = [:]
+    /// Talkgroup names per RadioReference system, cached on disk (`rr-talkgroups/<id>.json`)
+    /// so ID Search hits get names at once, even offline.
+    @Published private(set) var nameTables: [Int: RRTalkgroupNames] = [:]
+    private let namesDirectory: URL?
+    /// Systems whose names are being fetched, and when a fetch last failed (retry after 10 min).
+    private var prefetching: Set<String> = []
+    private var prefetchFailedAt: [String: Date] = [:]
     @Published private(set) var busy: String?
     @Published var errorMessage: String?
 
@@ -38,6 +45,8 @@ final class ActivityStore: ObservableObject {
         let url = try? ActivityLogFile.defaultURL()
         file = url.map(ActivityLogFile.init)
         clipsRoot = url?.deletingLastPathComponent().appendingPathComponent("clips", isDirectory: true)
+        namesDirectory = url?.deletingLastPathComponent().appendingPathComponent("rr-talkgroups", isDirectory: true)
+        nameTables = namesDirectory.map(RRTalkgroupNames.loadAll(from:)) ?? [:]
         let loaded = file?.load() ?? []
         // Older builds logged the control channel's "TGID ---" placeholder as calls.
         calls = loaded.filter(\.hasTalkgroup)
@@ -257,7 +266,7 @@ final class ActivityStore: ObservableObject {
     /// Matches a scanner system to RadioReference by name, so names and encryption fill in
     /// without the user knowing RR system ids. Looks in `candidates` first, then in the
     /// systems serving `zip`. A match the user chose is kept.
-    private func autoMatch(system: String, candidates: [RRSystemRef], zip: String, using client: RRClient?) async {
+    func autoMatch(system: String, candidates: [RRSystemRef], zip: String, using client: RRClient?) async {
         guard !matching.contains(system) else { return }
         matching.insert(system)
         defer { matching.remove(system) }
@@ -300,13 +309,52 @@ final class ActivityStore: ObservableObject {
         NSLog("[ScannerDeck] RR matched %@ → %d, catalog loaded: %@", system, hit.id, catalogs[hit.id] == nil ? "no" : "yes")
     }
 
-    func loadCatalog(_ id: Int, using client: RRClient) async {
-        busy = "Downloading talkgroup names from RadioReference…"
-        defer { busy = nil }
+    @discardableResult
+    func loadCatalog(_ id: Int, using client: RRClient, quiet: Bool = false) async -> Bool {
+        if !quiet { busy = "Downloading talkgroup names from RadioReference…" }
+        defer { if !quiet { busy = nil } }
         do {
-            catalogs[id] = try await RRImporter(client: client).trunkCatalog(systemId: id)
+            let catalog = try await RRImporter(client: client).trunkCatalog(systemId: id)
+            catalogs[id] = catalog
+            let table = RRTalkgroupNames(catalog: catalog)
+            nameTables[id] = table
+            if let namesDirectory { try? table.save(in: namesDirectory) }
+            return true
         } catch {
-            errorMessage = error.localizedDescription
+            if !quiet { errorMessage = error.localizedDescription }
+            NSLog("[ScannerDeck] RR catalog %d failed: %@", id, "\(error)")
+            return false
+        }
+    }
+
+    /// RadioReference's name for a talkgroup the scanner only knows by number.
+    func talkgroupName(system: String, tgid: String) -> RRTalkgroupNames.Entry? {
+        rrSystemIDs[system].flatMap { nameTables[$0] }?.entry(tgid: tgid)
+    }
+
+    /// Makes sure `system`'s talkgroup names are cached, matching it to RadioReference first
+    /// if needed. Called when the scanner starts scanning a trunked system, so names are
+    /// ready before ID Search stops on unprogrammed talkgroups. Quiet: no busy banner, no
+    /// error alerts; failures are retried after 10 minutes.
+    func prefetchNames(system: String, candidates: [RRSystemRef], zip: String, using client: RRClient?) async {
+        guard !system.isEmpty, !prefetching.contains(system) else { return }
+        if let failed = prefetchFailedAt[system], Date().timeIntervalSince(failed) < 600 { return }
+        if let id = rrSystemIDs[system], let table = nameTables[id], !table.isStale() { return }
+        guard let client, client.credentials.isComplete else { return }
+        prefetching.insert(system)
+        defer { prefetching.remove(system) }
+        if rrSystemIDs[system] == nil {
+            await autoMatch(system: system, candidates: candidates, zip: zip, using: client)
+        }
+        guard let id = rrSystemIDs[system] else {
+            prefetchFailedAt[system] = Date()
+            return
+        }
+        if nameTables[id]?.isStale() != false {
+            let ok = await loadCatalog(id, using: client, quiet: true)
+            if !ok { prefetchFailedAt[system] = Date() }
+            NSLog("[ScannerDeck] RR talkgroup names for %@ (%d): %@", system, id,
+                  ok ? "\(nameTables[id]?.entries.count ?? 0) cached" : "failed")
         }
     }
 }

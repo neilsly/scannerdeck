@@ -40,7 +40,20 @@ struct ScannerDeckApp: App {
                     scanner.audio = audio
                     audio.attach(scanner: scanner, activity: activity)
                     web.attach(scanner: scanner, activity: activity, favorites: favorites, audio: audio)
+                    // Fetch RadioReference talkgroup names for each trunked system the scanner
+                    // scans, so ID Search hits are named as they come in.
+                    // The stores live as long as the app, so plain captures are fine.
+                    let activity = activity, rr = radioReference, area = areaSetup
+                    scanner.onTrunkedSystemSeen = { system in
+                        let candidates = (area.county?.systems ?? []) + (rr.county?.systems ?? [])
+                        let client = rr.hasCredentials ? rr.client : nil
+                        Task {
+                            await activity.prefetchNames(system: system, candidates: candidates, zip: area.zip, using: client)
+                        }
+                    }
                 }
+                .onReceive(activity.$nameTables.combineLatest(activity.$rrSystemIDs)
+                    .receive(on: DispatchQueue.main)) { _ in scanner.applyTalkgroupNames() }
                 .frame(minWidth: 1000, minHeight: 640)
         }
         .commands {

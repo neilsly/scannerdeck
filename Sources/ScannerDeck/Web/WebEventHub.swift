@@ -57,7 +57,7 @@ final class WebEventHub {
                 self?.sendNewClips()
             }
             .store(in: &subscriptions)
-        sentClipHits = Set(scanner.hits.prefix(200).filter { $0.clip != nil }.map(\.id))
+        sentExtras = Dictionary(scanner.hits.prefix(200).map { ($0.id, Self.extras($0)) }) { a, _ in a }
 
         if let audio = api.audio {
             // State changes go out at once; the level (~15 Hz from the meter) at most 5×/s.
@@ -140,19 +140,29 @@ final class WebEventHub {
         server.broadcast(e)
     }
 
-    /// Hits whose recorded clip has already been announced.
-    private var sentClipHits = Set<UUID>()
+    /// What has been announced per hit beyond its insert: bit 0 clip, bit 1 RadioReference name.
+    private var sentExtras: [UUID: Int] = [:]
 
-    /// A clip is attached after its call ends, often to a hit that's no longer the newest;
-    /// send an update so the play button appears.
+    private static func extras(_ h: HitRecord) -> Int { (h.clip != nil ? 1 : 0) | (h.nameFromRR ? 2 : 0) }
+
+    /// A clip is attached after its call ends, and RadioReference names can arrive for hits
+    /// already listed, often ones that are no longer the newest; send an update for those.
     private func sendNewClips() {
         let recent = api.scanner.hits.prefix(200)
-        for h in recent where h.clip != nil && !sentClipHits.contains(h.id) {
-            sentClipHits.insert(h.id)
-            send("hit", HitEventDTO(op: "update", hit: HitDTO(h, clips: api.clips)))
+        for h in recent {
+            let now = Self.extras(h)
+            guard let before = sentExtras[h.id] else {
+                sentExtras[h.id] = now // new hit: hitsChanged() sends the insert
+                continue
+            }
+            if now & ~before != 0 {
+                sentExtras[h.id] = now
+                send("hit", HitEventDTO(op: "update", hit: HitDTO(h, clips: api.clips)))
+            }
         }
-        if sentClipHits.count > 1000 {
-            sentClipHits.formIntersection(Set(recent.map(\.id)))
+        if sentExtras.count > 1000 {
+            let keep = Set(recent.map(\.id))
+            sentExtras = sentExtras.filter { keep.contains($0.key) }
         }
     }
 
