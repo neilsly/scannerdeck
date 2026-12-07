@@ -65,6 +65,7 @@ final class WebAPI {
         add("POST", "/api/scanner/volume") { [unowned self] r, _ in level(r, squelch: false) }
         add("POST", "/api/scanner/squelch") { [unowned self] r, _ in level(r, squelch: true) }
         add("POST", "/api/scanner/usb-mode") { [unowned self] r, _ in usbMode(r) }
+        add("POST", "/api/scanner/id-search") { [unowned self] r, _ in await idSearch(r) }
         add("POST", "/api/errors/dismiss") { [unowned self] _, _ in dismissError() }
 
         add("GET", "/api/hits") { [unowned self] r, _ in hits(r) }

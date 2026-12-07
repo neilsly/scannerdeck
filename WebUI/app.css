@@ -460,6 +460,7 @@ input[type="range"]:disabled { opacity: 0.4; }
 .audio-chip .ico { width: 14px; height: 14px; vertical-align: 0; }
 .audio-chip .audio-chip-stop { width: 10px; height: 10px; opacity: 0.8; }
 .audio-chip.warn { border-color: var(--orange); color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent); }
+.ids-chip { text-decoration: none; }
 
 .clip-btn.hit-clip { width: 24px; height: 24px; margin-right: 6px; vertical-align: middle; }
 .clip-btn.hit-clip .ico { width: 11px; height: 11px; }
@@ -690,6 +691,8 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
   .recent-row { grid-template-columns: 74px minmax(0, 1fr) auto 34px; }
   .audio-chip { margin-left: auto; min-height: 32px; }
   .audio-chip + .link-state { margin-left: 0; }
+  .ids-chip { margin-left: auto; }
+  .ids-chip:not([hidden]) ~ .audio-chip, .ids-chip:not([hidden]) ~ .link-state { margin-left: 0; }
   .audio-chip .audio-chip-label { display: none; }
   .listen-btn { flex: 1 1 auto; }
   .audio-state { flex-basis: 100%; }

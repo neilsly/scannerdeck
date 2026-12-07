@@ -318,6 +318,8 @@
   function applyStatus(st) {
     if (!st || !st.connection) return;
     S.status = st;
+    const ids = document.getElementById('ids-chip');
+    if (ids) ids.hidden = !st.idSearchLost;
     const t = parseDate(st.serverTime);
     if (t) S.clockOffset = t.getTime() - Date.now();
     emit('status', st);
@@ -1556,6 +1558,15 @@
     const errorBanner = h('div', { class: 'banner error', hidden: true }, errorText,
       button('Dismiss', async () => { await attempt(post('/api/errors/dismiss')); }, 'small'));
 
+    // ID Search went back to ID Scan on its own
+    const idsText = h('span', { class: 'banner-text' });
+    const idsOnBtn = button('Turn Back On', async () => {
+      idsOnBtn.disabled = true;
+      try { await attempt(post('/api/scanner/id-search', { enabled: true })); } finally { idsOnBtn.disabled = false; }
+    }, 'small');
+    const idsBanner = h('div', { class: 'banner warn', hidden: true }, idsText, idsOnBtn,
+      button('Keep Off', async () => { await attempt(post('/api/scanner/id-search', { keepOff: true })); }, 'small'));
+
     const promptBanner = h('div', { class: 'banner info', hidden: true },
       h('span', { class: 'banner-text' }, 'The scanner is asking which USB mode to use.'),
       button('SD Card Mode', () => switchUSB('massStorage'), 'small'),
@@ -1768,7 +1779,7 @@
     const about = h('div', { class: 'about' });
 
     root.appendChild(h('div', { class: 'live' },
-      bar, errorBanner, promptBanner,
+      bar, errorBanner, idsBanner, promptBanner,
       h('div', { class: 'live-grid' },
         h('div', { class: 'live-main' }, display, menuCard, levels, audioCard.el),
         keypad),
@@ -1836,6 +1847,11 @@
       // Error
       show(errorBanner, !!(st && st.lastError != null && st.lastError !== ''));
       setText(errorText, st && st.lastError != null ? st.lastError : '');
+
+      // ID Search warning
+      show(idsBanner, !!(st && st.idSearchLost));
+      setText(idsText, st && st.idSearchLost
+        ? 'ID Search turned off on ' + st.idSearchLost + ': only talkgroups in your favorites are being heard.' : '');
 
       // Display
       const info = st ? st.scanner : null;

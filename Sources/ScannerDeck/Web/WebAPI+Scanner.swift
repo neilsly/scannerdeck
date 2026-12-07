@@ -76,6 +76,24 @@ extension WebAPI {
     }
 
     /// Never calls `switchToSerial(favorites:)`: that can show a modal alert on the Mac.
+    /// `{"enabled": true|false}` switches ID Search; `{"keepOff": true}` stops the warning.
+    func idSearch(_ req: HTTPRequest) async -> HTTPResponse {
+        guard let body = body(IDSearchBody.self, req), body.enabled != nil || body.keepOff == true else {
+            return Self.badRequest("Send {\"enabled\": true|false} or {\"keepOff\": true}.")
+        }
+        if body.keepOff == true {
+            scanner.keepIDSearchOff()
+            return .json(LiveStatusDTO(scanner))
+        }
+        guard hasLink else { return notConnected }
+        switch await scanner.setIDSearch(body.enabled!) {
+        case .done, .alreadySet: return .json(LiveStatusDTO(scanner))
+        case .notConnected: return notConnected
+        case .notTrunked: return Self.conflict("not_trunked", "The scanner isn't scanning a trunked system (or is in its menu).")
+        case .unconfirmed: return Self.conflict("unconfirmed", "The scanner didn't confirm. Press Func then E on the scanner.")
+        }
+    }
+
     func usbMode(_ req: HTTPRequest) -> HTTPResponse {
         guard let body = body(USBModeBody.self, req) else { return Self.badRequest("Send {\"mode\": \"massStorage\" | \"serial\"}.") }
         switch body.mode {

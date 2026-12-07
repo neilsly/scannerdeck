@@ -36,6 +36,8 @@ struct LiveStatusDTO: Encodable {
     var ranges: Ranges
     var scanner: ScannerStatusDTO?
     var lastError: String?
+    /// A trunked system that went back from ID Search to ID Scan on its own (see the Mac app).
+    var idSearchLost: String?
 
     @MainActor
     init(_ s: ScannerController) {
@@ -59,6 +61,7 @@ struct LiveStatusDTO: Encodable {
         ranges = Ranges(volume: Range(min: s.volumeRange.lowerBound, max: s.volumeRange.upperBound),
                         squelch: Range(min: s.squelchRange.lowerBound, max: s.squelchRange.upperBound))
         scanner = s.info.map { ScannerStatusDTO($0, menu: s.menu, rrName: s.liveRRName) }
+        idSearchLost = s.idSearchLost
         lastError = s.lastError
     }
 }
@@ -573,5 +576,6 @@ struct LevelBody: Decodable { var value: Int }
 struct USBModeBody: Decodable { var mode: String }
 struct CommandBody: Decodable { var command: String }
 struct ConsoleOptionsBody: Decodable { var showStatusPackets: Bool }
+struct IDSearchBody: Decodable { var enabled: Bool?; var keepOff: Bool? }
 struct RecordingBody: Decodable { var enabled: Bool }
 struct ImportBody: Decodable { var keys: [String] }

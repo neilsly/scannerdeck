@@ -198,6 +198,7 @@ function liveStatus() {
   };
   if (scanner) st.scanner = scanner;
   if (state.lastError) st.lastError = state.lastError;
+  if (state.idSearchLost) st.idSearchLost = state.idSearchLost;
   return st;
 }
 
@@ -421,6 +422,13 @@ function route(req, res, p, q, json) {
     state.usbSwitch = 'toMassStorage'; pushStatus();
     setTimeout(() => { state.usbSwitch = 'none'; state.conn = 'disconnected'; pushStatus(); }, 4000);
     return send(res, 202, liveStatus());
+  }
+  if (p === '/api/scanner/id-search' && M === 'POST') {
+    state.idSearchLost = null; pushStatus(); return send(res, 200, liveStatus());
+  }
+  // Dev only: simulate the scanner dropping out of ID Search.
+  if (p === '/api/dev/id-search-lost' && M === 'POST') {
+    state.idSearchLost = "Michigan's Public Safety Communications System (MPSCS)"; pushStatus(); return send(res, 204);
   }
   if (p === '/api/errors/dismiss' && M === 'POST') { state.lastError = null; pushStatus(); return send(res, 204); }
   if (p === '/api/hits' && M === 'GET') {

@@ -53,15 +53,7 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
             .safeAreaInset(edge: .bottom) { ConnectionBadge().padding(10) }
         } detail: {
-            switch section ?? .live {
-            case .live: LiveView()
-            case .hits: HitLogView()
-            case .console: ConsoleView()
-            case .activity: ActivityView()
-            case .areaSetup: AreaSetupView()
-            case .favorites: FavoritesView()
-            case .radioReference: RadioReferenceView()
-            }
+            detail.safeAreaInset(edge: .top, spacing: 0) { IDSearchLostBanner() }
         }
         .onAppear { activity.scanCard() }
         // Fill in RadioReference names for logged systems at launch, after imports, and
@@ -79,6 +71,18 @@ struct ContentView: View {
         .alert("Error", isPresented: errorBinding, actions: { Button("OK") { clearErrors() } }, message: {
             Text(scanner.lastError ?? favorites.errorMessage ?? rr.errorMessage ?? "")
         })
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch section ?? .live {
+        case .live: LiveView()
+        case .hits: HitLogView()
+        case .console: ConsoleView()
+        case .activity: ActivityView()
+        case .areaSetup: AreaSetupView()
+        case .favorites: FavoritesView()
+        case .radioReference: RadioReferenceView()
+        }
     }
 
     private var errorBinding: Binding<Bool> {
@@ -140,6 +144,43 @@ struct ConnectionBadge: View {
         case .connected: return scanner.model.isEmpty ? "Connected" : scanner.model
         case .connecting: return "Connecting…"
         case .disconnected: return "Not connected"
+        }
+    }
+}
+
+/// Warns when the scanner went back to ID Scan on its own (shown on every page).
+struct IDSearchLostBanner: View {
+    @EnvironmentObject private var scanner: ScannerController
+    @State private var working = false
+    @State private var failed = false
+
+    var body: some View {
+        if let system = scanner.idSearchLost {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("ID Search turned off on \(system)").font(.callout.weight(.semibold))
+                    Text(failed ? "The scanner didn't confirm. Try again, or press Func then E on the scanner."
+                                : "Only talkgroups in your favorites are being heard.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if working { ProgressView().controlSize(.small) }
+                Button("Turn Back On") {
+                    working = true; failed = false
+                    Task {
+                        let result = await scanner.setIDSearch(true)
+                        failed = !(result == .done || result == .alreadySet)
+                        working = false
+                    }
+                }
+                .disabled(working || !scanner.isConnected)
+                Button("Keep Off") { scanner.keepIDSearchOff(); failed = false }
+                    .disabled(working)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.orange.opacity(0.12))
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 }

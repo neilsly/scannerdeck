@@ -47,6 +47,15 @@ final class ScannerController: ObservableObject {
     @Published private(set) var menu: MenuStatus?
     /// ID Search (true) or ID Scan (false) for the trunked system, as last shown on the display.
     @Published private(set) var idSearch: Bool?
+    /// The trunked system that went back to ID Scan although it was in ID Search: talkgroups
+    /// outside favorites stop showing up. Cleared when it's back on or the user keeps it off.
+    @Published private(set) var idSearchLost: String?
+    /// Trunked systems the user wants in ID Search: seen in ID Search, or turned on here.
+    private var idSearchSystems = Set(UserDefaults.standard.stringArray(forKey: "scanner.idSearchSystems") ?? []) {
+        didSet { UserDefaults.standard.set(idSearchSystems.sorted(), forKey: "scanner.idSearchSystems") }
+    }
+    /// While `setIDSearch` toggles, the in-between popups aren't the user's doing.
+    private var togglingIDSearch = false
     @Published private(set) var lastUpdate: Date?
     @Published var hits: [HitRecord] = []
     @Published private(set) var console: [ConsoleLine] = []
@@ -196,6 +205,25 @@ final class ScannerController: ObservableObject {
         if changed { hits = updated }
     }
 
+    /// Records what the display says about ID Search and spots it switching off on its own.
+    private func noteIDSearch(_ on: Bool, info: ScannerInfo) {
+        idSearch = on
+        guard !togglingIDSearch, !info.isInMenu, let system = info.systemName else { return }
+        if on {
+            idSearchSystems.insert(system)
+            if idSearchLost != nil { idSearchLost = nil }
+        } else if idSearchSystems.contains(system), idSearchLost != system {
+            idSearchLost = system
+            log(.info, "ID Search switched off on \(system): only favorites will be heard")
+        }
+    }
+
+    /// The user meant to leave ID Search off: stop warning about it.
+    func keepIDSearchOff() {
+        if let system = idSearchLost ?? info?.systemName { idSearchSystems.remove(system) }
+        idSearchLost = nil
+    }
+
     enum IDSearchResult: Equatable { case done, alreadySet, notTrunked, notConnected, unconfirmed }
 
     /// Switches the trunked system being scanned to ID Search (stop on every talkgroup) or ID
@@ -204,7 +232,14 @@ final class ScannerController: ObservableObject {
     func setIDSearch(_ on: Bool) async -> IDSearchResult {
         guard isConnected else { return .notConnected }
         guard let info, info.isTrunked, !info.isInMenu else { return .notTrunked }
-        if idSearch == on { return .alreadySet }
+        let system = info.systemName ?? ""
+        func settle() {
+            if on { idSearchSystems.insert(system) } else { idSearchSystems.remove(system) }
+            if idSearchLost == system || !on { idSearchLost = nil }
+        }
+        if idSearch == on { settle(); return .alreadySet }
+        togglingIDSearch = true
+        defer { togglingIDSearch = false }
         for _ in 0 ..< 2 {
             idSearch = nil
             press(.function)
@@ -214,6 +249,7 @@ final class ScannerController: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(100))
                 if let s = idSearch {
                     if s == on {
+                        settle()
                         log(.info, "ID Search \(on ? "on" : "off") for \(info.systemName ?? "the system")")
                         return .done
                     }
@@ -375,7 +411,7 @@ final class ScannerController: ObservableObject {
                     send(ScannerCommand.chooseSerialPort) // answer the boot-time USB prompt
                 }
                 self.info = info
-                if let s = info.idSearch { idSearch = s }
+                if let s = info.idSearch { noteIDSearch(s, info: info) }
                 if info.isTrunked, let system = info.systemName, system != lastTrunkedSystem {
                     lastTrunkedSystem = system
                     onTrunkedSystemSeen?(system)

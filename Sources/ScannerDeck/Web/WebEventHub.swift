@@ -40,7 +40,7 @@ final class WebEventHub {
         Publishers.MergeMany([
             signal(scanner.$info), signal(scanner.$menu), signal(scanner.$state), signal(scanner.$model), signal(scanner.$firmware),
             signal(scanner.$availablePorts), signal(scanner.$selectedPort), signal(scanner.$usbSwitch),
-            signal(scanner.$lastError), signal(scanner.$massStorageUntil), signal(scanner.$lastUpdate),
+            signal(scanner.$lastError), signal(scanner.$idSearchLost), signal(scanner.$massStorageUntil), signal(scanner.$lastUpdate),
         ])
         .receive(on: DispatchQueue.main)
         .throttle(for: .milliseconds(250), scheduler: DispatchQueue.main, latest: true)

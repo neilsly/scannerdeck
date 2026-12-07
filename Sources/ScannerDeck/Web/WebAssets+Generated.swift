@@ -35,6 +35,8 @@ enum WebAssetSources {
     <a href="#/console" data-route="console">Console</a>
     <a href="#/favorites" data-route="favorites">Favorites</a>
   </nav>
+  <a class="audio-chip warn ids-chip" id="ids-chip" href="#/live" hidden
+     title="The scanner went back to ID Scan: only favorites are being heard. Open Live to turn ID Search back on.">ID Search off</a>
   <button type="button" class="audio-chip" id="audio-chip" hidden aria-label="Stop listening">
     <svg viewBox="0 0 16 16" class="ico" aria-hidden="true"><path d="M1.5 6h3L8.5 2.5v11L4.5 10h-3zM10.4 5.2a3.8 3.8 0 0 1 0 5.6l-1-1.1a2.3 2.3 0 0 0 0-3.4zM12.2 3.2a6.6 6.6 0 0 1 0 9.6l-1-1.1a5.1 5.1 0 0 0 0-7.4z"/></svg>
     <span class="audio-chip-label">Listening</span>
@@ -406,6 +408,8 @@ enum WebAssetSources {
   function applyStatus(st) {
     if (!st || !st.connection) return;
     S.status = st;
+    const ids = document.getElementById('ids-chip');
+    if (ids) ids.hidden = !st.idSearchLost;
     const t = parseDate(st.serverTime);
     if (t) S.clockOffset = t.getTime() - Date.now();
     emit('status', st);
@@ -1644,6 +1648,15 @@ enum WebAssetSources {
     const errorBanner = h('div', { class: 'banner error', hidden: true }, errorText,
       button('Dismiss', async () => { await attempt(post('/api/errors/dismiss')); }, 'small'));
 
+    // ID Search went back to ID Scan on its own
+    const idsText = h('span', { class: 'banner-text' });
+    const idsOnBtn = button('Turn Back On', async () => {
+      idsOnBtn.disabled = true;
+      try { await attempt(post('/api/scanner/id-search', { enabled: true })); } finally { idsOnBtn.disabled = false; }
+    }, 'small');
+    const idsBanner = h('div', { class: 'banner warn', hidden: true }, idsText, idsOnBtn,
+      button('Keep Off', async () => { await attempt(post('/api/scanner/id-search', { keepOff: true })); }, 'small'));
+
     const promptBanner = h('div', { class: 'banner info', hidden: true },
       h('span', { class: 'banner-text' }, 'The scanner is asking which USB mode to use.'),
       button('SD Card Mode', () => switchUSB('massStorage'), 'small'),
@@ -1856,7 +1869,7 @@ enum WebAssetSources {
     const about = h('div', { class: 'about' });
 
     root.appendChild(h('div', { class: 'live' },
-      bar, errorBanner, promptBanner,
+      bar, errorBanner, idsBanner, promptBanner,
       h('div', { class: 'live-grid' },
         h('div', { class: 'live-main' }, display, menuCard, levels, audioCard.el),
         keypad),
@@ -1924,6 +1937,11 @@ enum WebAssetSources {
       // Error
       show(errorBanner, !!(st && st.lastError != null && st.lastError !== ''));
       setText(errorText, st && st.lastError != null ? st.lastError : '');
+
+      // ID Search warning
+      show(idsBanner, !!(st && st.idSearchLost));
+      setText(idsText, st && st.idSearchLost
+        ? 'ID Search turned off on ' + st.idSearchLost + ': only talkgroups in your favorites are being heard.' : '');
 
       // Display
       const info = st ? st.scanner : null;
@@ -3620,6 +3638,7 @@ input[type="range"]:disabled { opacity: 0.4; }
 .audio-chip .ico { width: 14px; height: 14px; vertical-align: 0; }
 .audio-chip .audio-chip-stop { width: 10px; height: 10px; opacity: 0.8; }
 .audio-chip.warn { border-color: var(--orange); color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent); }
+.ids-chip { text-decoration: none; }
 
 .clip-btn.hit-clip { width: 24px; height: 24px; margin-right: 6px; vertical-align: middle; }
 .clip-btn.hit-clip .ico { width: 11px; height: 11px; }
@@ -3850,6 +3869,8 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
   .recent-row { grid-template-columns: 74px minmax(0, 1fr) auto 34px; }
   .audio-chip { margin-left: auto; min-height: 32px; }
   .audio-chip + .link-state { margin-left: 0; }
+  .ids-chip { margin-left: auto; }
+  .ids-chip:not([hidden]) ~ .audio-chip, .ids-chip:not([hidden]) ~ .link-state { margin-left: 0; }
   .audio-chip .audio-chip-label { display: none; }
   .listen-btn { flex: 1 1 auto; }
   .audio-state { flex-basis: 100%; }
