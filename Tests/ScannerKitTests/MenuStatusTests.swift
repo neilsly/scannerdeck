@@ -180,4 +180,33 @@ final class MenuStatusTests: XCTestCase {
         XCTAssertNil(try info("Fire East").idSearch)
         XCTAssertTrue(try info("x").isTrunked)
     }
+
+    /// ID Search on a talkgroup outside favorites: the scanner gives the TGID as its name and
+    /// "Unknown" as its department. Neither is a real name, so RadioReference's can be used.
+    func testUnnamedTalkgroupInIDSearch() throws {
+        func info(_ name: String, dept: String = "Unknown") throws -> ScannerInfo {
+            try XCTUnwrap(ScannerInfo(xml: """
+            <ScannerInfo Mode="Trunk Scan" V_Screen="trunk_scan">
+              <System Name="MPSCS" SystemType="P25 Trunk" />
+              <Department Name="\(dept)" />
+              <TGID Name="\(name)" TGID="TGID:11801" />
+            </ScannerInfo>
+            """))
+        }
+        let unnamed = try info("TGID:11801")
+        XCTAssertTrue(unnamed.isUnnamedTalkgroup)
+        XCTAssertNil(unnamed.channelName)
+        XCTAssertNil(unnamed.departmentName)
+        XCTAssertEqual(unnamed.tgid, "TGID:11801")
+        XCTAssertTrue(unnamed.isOnChannel)
+        XCTAssertNil(try info("11801").channelName)
+
+        let named = try info("Fire West", dept: "Kent County (41) Fire Operations")
+        XCTAssertFalse(named.isUnnamedTalkgroup)
+        XCTAssertEqual(named.channelName, "Fire West")
+        XCTAssertEqual(named.departmentName, "Kent County (41) Fire Operations")
+        XCTAssertEqual(try info("Fire West").departmentName, "Unknown", "only dropped for unnamed talkgroups")
+        XCTAssertFalse(ScannerInfo.isTalkgroupLabel("TGID:11802", tgid: "TGID:11801"))
+        XCTAssertTrue(ScannerInfo.isTalkgroupLabel("TGID 11801", tgid: "TGID:011801"))
+    }
 }

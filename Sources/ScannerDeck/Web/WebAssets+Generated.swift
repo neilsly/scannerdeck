@@ -1943,7 +1943,7 @@ enum WebAssetSources {
       show(listEl, !!(info && info.favoritesList != null));
       setText(systemEl, info && info.system != null ? info.system : ' ');
       setText(deptEl, info && info.department != null ? info.department : ' ');
-      setText(chanEl, info && info.channel != null ? info.channel : ' ');
+      setText(chanEl, info && info.channel != null ? info.channel + (info.nameFromRR ? ' · RR' : '') : ' ');
       chanEl.classList.toggle('active', !!(info && info.signal > 0));
       display.classList.toggle('offline', !connected);
       clear(fieldsEl);

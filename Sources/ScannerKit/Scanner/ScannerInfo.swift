@@ -69,13 +69,35 @@ public struct ScannerInfo: Equatable, Sendable {
     public var favoritesListName: String? { value("MonitorList", "Name") }
     public var systemName: String? { value("System", "Name") }
     public var systemType: String? { value("System", "SystemType") }
-    public var departmentName: String? { value("Department", "Name") }
+    /// nil for the "Unknown" department the scanner shows with an unnamed talkgroup.
+    public var departmentName: String? {
+        guard let name = value("Department", "Name") else { return nil }
+        return isUnnamedTalkgroup && name.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare("Unknown") == .orderedSame
+            ? nil : name
+    }
     public var siteName: String? { value("Site", "Name") }
 
     public var channelName: String? {
-        // "TGID ---" (no talkgroup yet, e.g. parked on a control channel) isn't a channel.
-        (tgid != nil ? value("TGID", "Name") : nil) ?? value("ConvFrequency", "Name") ?? value("SrchFrequency", "Name")
-            ?? value("CcHitsChannel", "Name") ?? value("WxChannel", "Name")
+        // "TGID ---" (no talkgroup yet, e.g. parked on a control channel) isn't a channel, and
+        // neither is "TGID:11801", the "name" ID Search gives a talkgroup that isn't in favorites.
+        (tgid != nil && !isUnnamedTalkgroup ? value("TGID", "Name") : nil) ?? value("ConvFrequency", "Name")
+            ?? value("SrchFrequency", "Name") ?? value("CcHitsChannel", "Name") ?? value("WxChannel", "Name")
+    }
+
+    /// A talkgroup the scanner has no name for (ID Search outside favorites): its `Name` is
+    /// just its ID, e.g. `<TGID Name="TGID:11801" TGID="TGID:11801">`.
+    public var isUnnamedTalkgroup: Bool {
+        guard let raw = tgid else { return false }
+        guard let name = value("TGID", "Name")?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return true }
+        return Self.isTalkgroupLabel(name, tgid: raw)
+    }
+
+    /// "TGID:11801", "TGID 11801", "11801" for TGID 11801.
+    public static func isTalkgroupLabel(_ name: String, tgid: String) -> Bool {
+        let n = name.uppercased().replacingOccurrences(of: "TGID", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ":").union(.whitespaces))
+        guard let id = Int(CallRecord.normalize(tgid: tgid)) else { return false }
+        return Int(n) == id
     }
 
     public var frequency: String? {

@@ -181,7 +181,7 @@ function liveStatus() {
   const ch = CHANNELS[Math.floor(now() / 7000) % CHANNELS.length];
   const scanner = state.conn === 'connected' ? {
     mode: 'Trunk Scan', screen: 'trunk_scan', favoritesList: 'Home', system: SYSTEM, systemType: 'P25Standard',
-    department: ch[0], site: SITE, channel: state.signal ? ch[1] : undefined, frequency: '0853.2125MHz', tgid: state.signal ? ch[2] : undefined,
+    department: ch[0], site: SITE, channel: state.signal ? ch[1] : undefined, nameFromRR: false, frequency: '0853.2125MHz', tgid: state.signal ? ch[2] : undefined,
     unitID: state.signal ? '1234567' : undefined, rssi: '-82',
     signal: state.signal, volume: state.volume, squelch: state.squelch, hold: state.hold, onChannel: state.signal > 0, usbModePrompt: false,
     flags: { att: false, rec: false, mute: false, p25: 'P25 Phase I' }, displayText: ['Kent County Simulcast', 'ID Search  <>"&\''],

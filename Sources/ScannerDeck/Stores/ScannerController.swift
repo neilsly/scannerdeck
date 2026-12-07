@@ -184,10 +184,12 @@ final class ScannerController: ObservableObject {
         var updated = hits
         for i in updated.indices where !updated[i].nameFromRR {
             let h = updated[i]
-            guard h.channel == "TGID \(CallRecord.normalize(tgid: h.tgid))",
+            guard CallRecord.isTalkgroupID(h.tgid), ScannerInfo.isTalkgroupLabel(h.channel, tgid: h.tgid),
                   let rr = activity.talkgroupName(system: h.system, tgid: h.tgid) else { continue }
             updated[i].channel = rr.name
-            if updated[i].department.isEmpty { updated[i].department = rr.description }
+            if updated[i].department.isEmpty || updated[i].department == "Unknown" {
+                updated[i].department = rr.description
+            }
             updated[i].nameFromRR = true
             changed = true
         }
@@ -453,6 +455,12 @@ final class ScannerController: ObservableObject {
                 if self.lastUpdate == nil { self.startPolling() }
             }
         }
+    }
+
+    /// RadioReference's name for the talkgroup on screen when the scanner has none (ID Search).
+    var liveRRName: RRTalkgroupNames.Entry? {
+        guard let info, info.channelName == nil, let tgid = info.tgid, let system = info.systemName else { return nil }
+        return activity?.talkgroupName(system: system, tgid: tgid)
     }
 
     private func updateHits(with info: ScannerInfo) {

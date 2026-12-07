@@ -58,7 +58,7 @@ struct LiveStatusDTO: Encodable {
                                 canSwitchToSerial: s.canSwitchToSerial)
         ranges = Ranges(volume: Range(min: s.volumeRange.lowerBound, max: s.volumeRange.upperBound),
                         squelch: Range(min: s.squelchRange.lowerBound, max: s.squelchRange.upperBound))
-        scanner = s.info.map { ScannerStatusDTO($0, menu: s.menu) }
+        scanner = s.info.map { ScannerStatusDTO($0, menu: s.menu, rrName: s.liveRRName) }
         lastError = s.lastError
     }
 }
@@ -79,6 +79,8 @@ struct ScannerStatusDTO: Encodable {
     var department: String?
     var site: String?
     var channel: String?
+    /// `channel` (and `department` if the scanner had none) come from RadioReference.
+    var nameFromRR: Bool
     var frequency: String?
     var tgid: String?
     var unitID: String?
@@ -95,15 +97,16 @@ struct ScannerStatusDTO: Encodable {
     var inMenu: Bool
     var menu: MenuDTO?
 
-    init(_ info: ScannerInfo, menu: MenuStatus? = nil) {
+    init(_ info: ScannerInfo, menu: MenuStatus? = nil, rrName: RRTalkgroupNames.Entry? = nil) {
         mode = info.mode
         screen = info.screen
         favoritesList = info.favoritesListName
         system = info.systemName
         systemType = info.systemType
-        department = info.departmentName
+        department = info.departmentName ?? rrName?.description
         site = info.siteName
-        channel = info.channelName
+        channel = info.channelName ?? rrName?.name
+        nameFromRR = info.channelName == nil && rrName != nil
         frequency = info.frequency
         tgid = info.tgid
         unitID = info.unitID
