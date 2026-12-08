@@ -433,8 +433,8 @@ function route(req, res, p, q, json) {
   }
   if (p === '/api/errors/dismiss' && M === 'POST') { state.lastError = null; pushStatus(); return send(res, 204); }
   if (p === '/api/hits' && M === 'GET') {
-    const f = (q('q') || '').toLowerCase();
-    const m = hits.filter(x => !f || [x.system, x.department, x.channel, x.tgid, x.frequency, x.unitID].some(v => v.toLowerCase().includes(f)));
+    const f = searchNormalize(q('q') || '');
+    const m = hits.filter(x => !f || [x.system, x.department, x.channel, x.tgid, x.frequency, x.unitID, x.transcript].some(v => v && searchNormalize(v).includes(f)));
     return send(res, 200, { total: hits.length, matched: m.length, hits: m.slice(0, Number(q('limit') || 500)) });
   }
   if (p === '/api/hits.csv' && M === 'GET') return send(res, 200, 'start,duration_s,system\n', { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="scanner-hits.csv"' });
@@ -509,6 +509,21 @@ function route(req, res, p, q, json) {
 
 function pushStatus() { broadcast('status', liveStatus()); }
 
+// Sample on-device transcripts (real SpeechTranscriber output on Kent County clips: rough on purpose).
+const TRANSCRIPTS = [
+  'Engine 3 med 0 district 7 at 237 Jefferson Avenue southeast. Respond on channel one.',
+  'Your door to file a police report on an accident. 1350',
+  '10 4. 1333.',
+  'Go ahead. Patients turned over life, you can show off Port Sheldon units clear and available.',
+  '501 central be at the court. 501 out at court 1030.',
+  'Do you have a door or entrance for us to go to? We don\'t see anybody.',
+  'Transfer pick up is at 1600 so will you be able to take that?',
+];
+function sampleTranscript() { return TRANSCRIPTS[Math.floor(Math.random() * TRANSCRIPTS.length)]; }
+function searchNormalize(s) {
+  return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
 // Simulated traffic.
 setInterval(() => {
   state.lastUpdate = now();
@@ -520,7 +535,12 @@ setInterval(() => {
   if (state.conn !== 'connected') return;
   if (openHit && Math.random() < 0.6) {
     openHit.end = iso(now()); openHit.durationSeconds = (Date.parse(openHit.end) - Date.parse(openHit.start)) / 1000;
-    if (audio.recording && audioStatus().running && !openHit.clipURL && Math.random() < 0.7) openHit.clipURL = hitClipURL();
+    if (audio.recording && audioStatus().running && !openHit.clipURL && Math.random() < 0.7) {
+      openHit.clipURL = hitClipURL();
+      // The transcript follows the clip a moment later, as an update (most calls have speech).
+      const hit = openHit;
+      if (Math.random() < 0.65) setTimeout(() => { hit.transcript = sampleTranscript(); broadcast('hit', { op: 'update', hit }); }, 1200);
+    }
     broadcast('hit', { op: 'update', hit: openHit });
     return;
   }
@@ -538,7 +558,7 @@ for (let i = 0; i < 30; i++) {
   const ch = CHANNELS[i % CHANNELS.length];
   hits.push({ id: 'seed-' + i, start: iso(now() - (i + 1) * 60e3), end: iso(now() - (i + 1) * 60e3 + 4000), durationSeconds: 4,
     system: SYSTEM, department: ch[0], channel: ch[1], frequency: '853.2125', tgid: ch[2], unitID: i % 2 ? '' : '777', site: SITE,
-    clipURL: i % 3 === 0 ? hitClipURL() : undefined });
+    clipURL: i % 3 === 0 ? hitClipURL() : undefined, transcript: i % 3 === 0 && i % 2 === 0 ? TRANSCRIPTS[i % TRANSCRIPTS.length] : undefined });
 }
 log('info', 'Mock server started');
 

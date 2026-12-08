@@ -25,6 +25,7 @@ struct ScannerDeckApp: App {
     @StateObject private var activity = ActivityStore()
     @StateObject private var web = WebServerController()
     @StateObject private var audio = AudioStore()
+    @StateObject private var transcription = TranscriptionStore()
 
     var body: some Scene {
         WindowGroup("ScannerDeck") {
@@ -35,11 +36,15 @@ struct ScannerDeckApp: App {
                 .environmentObject(areaSetup)
                 .environmentObject(activity)
                 .environmentObject(audio)
+                .environmentObject(transcription)
                 .onAppear {
                     scanner.activity = activity
                     scanner.audio = audio
                     audio.attach(scanner: scanner, activity: activity)
                     web.attach(scanner: scanner, activity: activity, favorites: favorites, audio: audio)
+                    transcription.attach(scanner: scanner, clipsRoot: activity.clipsRoot)
+                    let transcription = transcription
+                    audio.onClipFinished = { transcription.clipFinished($0) }
                     // Fetch RadioReference talkgroup names for each trunked system the scanner
                     // scans, so ID Search hits are named as they come in.
                     // The stores live as long as the app, so plain captures are fine.
@@ -82,9 +87,10 @@ struct ScannerDeckApp: App {
             if let id {
                 ClipsWindow(id: id)
                     .environmentObject(activity)
+                    .environment(\.transcriptionStore, transcription)
             }
         }
-        .defaultSize(width: 520, height: 420)
+        .defaultSize(width: 760, height: 420)
 
         Settings {
             SettingsView()
@@ -93,6 +99,7 @@ struct ScannerDeckApp: App {
                 .environmentObject(web)
                 .environmentObject(audio)
                 .environmentObject(activity)
+                .environmentObject(transcription)
         }
     }
 }

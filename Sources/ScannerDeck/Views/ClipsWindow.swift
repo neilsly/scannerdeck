@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import ScannerKit
 import SwiftUI
 
@@ -15,6 +16,9 @@ struct ClipListID: Codable, Hashable {
 struct ClipsWindow: View {
     let id: ClipListID
     @EnvironmentObject private var activity: ActivityStore
+    /// Not observed: it changes several times a second while backfilling.
+    @Environment(\.transcriptionStore) private var transcription
+    @State private var transcripts: [URL: String] = [:]
     @StateObject private var player = ClipPlayer()
     @State private var selection: URL?
 
@@ -23,6 +27,7 @@ struct ClipsWindow: View {
         var time: Date?
         var length: TimeInterval?
         var run: String
+        var transcript: String?
         var id: URL { url }
     }
 
@@ -31,7 +36,8 @@ struct ClipsWindow: View {
             var run = DiscoveryLog.clipRunName(url)
             if run.isEmpty, url.lastPathComponent.hasPrefix("LIVE_") { run = "Live" }
             let length = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.processingFormat.sampleRate }
-            return Clip(url: url, time: DiscoveryLog.clipTime(url), length: length, run: run)
+            return Clip(url: url, time: DiscoveryLog.clipTime(url), length: length, run: run,
+                        transcript: transcripts[url])
         }
     }
 
@@ -81,6 +87,10 @@ struct ClipsWindow: View {
                     .width(min: 50, ideal: 60)
                     TableColumn("Run") { c in Text(c.run).foregroundStyle(.secondary) }
                         .width(min: 70, ideal: 90)
+                    TableColumn("Transcript") { c in
+                        Text(c.transcript ?? "").foregroundStyle(.secondary).lineLimit(2).help(c.transcript ?? "")
+                    }
+                    .width(min: 120, ideal: 280)
                 }
                 .contextMenu(forSelectionType: URL.self) { urls in
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(Array(urls)) }
@@ -89,9 +99,20 @@ struct ClipsWindow: View {
                 }
             }
         }
-        .frame(minWidth: 440, minHeight: 300)
+        .frame(minWidth: 560, minHeight: 300)
         .navigationTitle("Clips – \(id.name)")
+        .task(id: clips.map(\.url)) { loadTranscripts(for: clips.map(\.url)) }
+        .onReceive(transcription?.delivered.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()) { url, t in
+            if t.hasSpeech, clips.contains(where: { $0.url == url }) { transcripts[url] = t.text }
+        }
         .onDisappear { player.stop() }
+    }
+
+    private func loadTranscripts(for urls: [URL]) {
+        guard let transcription else { return }
+        var map: [URL: String] = [:]
+        for u in urls { if let text = transcription.text(for: u) { map[u] = text } }
+        if map != transcripts { transcripts = map }
     }
 
     private func play(_ c: Clip) {

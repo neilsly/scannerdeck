@@ -57,6 +57,22 @@ final class ClipRetentionTests: XCTestCase {
 
     // MARK: Policies
 
+    func testTranscriptSidecarIsDeletedWithItsClip() throws {
+        let old = try file(live(1, tg: "3001"), age: 40 * 86400)
+        let oldSidecar = ClipTranscript.sidecarURL(for: old)
+        try Data("{}".utf8).write(to: oldSidecar)
+        let kept = try file(live(2), age: 86400)
+        let keptSidecar = ClipTranscript.sidecarURL(for: kept)
+        try Data("{}".utf8).write(to: keptSidecar)
+
+        let result = apply(.init(maxAgeDays: 30))
+        XCTAssertEqual(result.deleted, [old])
+        XCTAssertFalse(exists(oldSidecar))
+        XCTAssertFalse(exists(old.deletingLastPathComponent()), "folder emptied by clip + sidecar is pruned")
+        XCTAssertTrue(exists(kept))
+        XCTAssertTrue(exists(keptSidecar))
+    }
+
     func testMaxAgeDeletesOldLiveClipsOnly() throws {
         let old = try file(live(1), age: 31 * day)
         let older = try file(live(2), age: 90 * day)

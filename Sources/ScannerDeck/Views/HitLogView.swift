@@ -1,4 +1,5 @@
 import AppKit
+import ScannerKit
 import SwiftUI
 
 struct HitLogView: View {
@@ -10,9 +11,17 @@ struct HitLogView: View {
     private var rows: [HitRecord] {
         guard !filter.isEmpty else { return scanner.hits }
         return scanner.hits.filter {
-            [$0.system, $0.department, $0.channel, $0.tgid, $0.frequency, $0.unitID]
-                .contains { $0.localizedCaseInsensitiveContains(filter) }
+            TextSearch.matches(filter, in: [$0.system, $0.department, $0.channel, $0.tgid, $0.frequency, $0.unitID,
+                                            $0.transcript])
         }
+    }
+
+    @TableColumnBuilder<HitRecord, Never>
+    private var idColumns: some TableColumnContent<HitRecord, Never> {
+        TableColumn("Freq", value: \.frequency).width(min: 80, ideal: 100)
+        TableColumn("TGID", value: \.tgid).width(min: 60, ideal: 80)
+        TableColumn("Unit ID", value: \.unitID).width(min: 60, ideal: 80)
+        TableColumn("Site", value: \.site)
     }
 
     var body: some View {
@@ -50,12 +59,18 @@ struct HitLogView: View {
                     }
                 }
             }
-            TableColumn("Freq", value: \.frequency).width(min: 80, ideal: 100)
-            TableColumn("TGID", value: \.tgid).width(min: 60, ideal: 80)
-            TableColumn("Unit ID", value: \.unitID).width(min: 60, ideal: 80)
-            TableColumn("Site", value: \.site)
+            TableColumn("Transcript") { h in
+                Text(h.transcript ?? "")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .help(h.transcript ?? "")
+                    .textSelection(.enabled)
+            }
+            .width(min: 120, ideal: 260)
+            // Separate builder: a Table builder takes at most 10 columns directly.
+            idColumns
         }
-        .searchable(text: $filter, prompt: "Filter hits")
+        .searchable(text: $filter, prompt: "Filter hits and transcripts")
         .onDisappear { player.stop() }
         .navigationTitle("Hit Log")
         .navigationSubtitle("\(scanner.hits.count) transmissions")
