@@ -954,6 +954,11 @@ enum WebAssetSources {
   const AUDIO_MAX = 1.2;         // more than this queued (clock drift, a burst after a stall): drop to AUDIO_TARGET
   const AUDIO_MIN_CHUNK = 800;   // samples per scheduled buffer (50 ms)
   const AUDIO_STALL_MS = 4000;   // no bytes for this long: reconnect
+  const AUDIO_START_GRACE_MS = 1500; // the context may still be resuming this long after a tap
+  const AUDIO_FROZEN_MS = 1000;  // on return to the page, no bytes for this long: the page was frozen, reconnect
+  // iPhone/iPad (iPadOS reports itself as a Mac with touch).
+  const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent || '')
+    || (/Macintosh/.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
   const DB_FLOOR = -120;
 
   /** Runs fn, swallowing a throw or a rejected promise (stream cancel after abort rejects). */
@@ -1003,6 +1008,17 @@ enum WebAssetSources {
       this.connect();
     },
 
+    /**
+     * From a tap after the browser paused us (iOS call, Siri, another app, screen lock): resume
+     * the context inside the gesture, then open a fresh stream (no backlog).
+     */
+    resume() {
+      if (!this.ensureContext()) return;
+      this.retryDelay = 0;
+      this.startedAt = performance.now();
+      this.connect();
+    },
+
     stop() {
       this.want = false;
       this.gen += 1;
@@ -1026,7 +1042,8 @@ enum WebAssetSources {
     ensureContext() {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) { this.setState('error', 'This browser can’t play live audio.'); return false; }
-      // iOS 17+: play even with the ring/silent switch on, like a media app.
+      // Safari 16.4+ (iOS): play even with the ring/silent switch on, like a media app. Set before
+      // the context is created; older iOS mutes Web Audio in silent mode (the UI hints at it).
       try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ }
       if (!this.ctx) {
         try { this.ctx = new AC({ latencyHint: 'interactive' }); } catch (e) {
@@ -1063,21 +1080,61 @@ enum WebAssetSources {
     },
 
     onContextState() {
-      if (!this.want) return;
-      const st = this.ctx.state;
-      if (st === 'running') {
-        if (this.state === 'suspended') { this.nextTime = 0; this.setState('buffering', ''); }
-      } else {
-        // 'suspended' (backgrounded, or no gesture yet) or 'interrupted' (iOS call, Siri…).
-        this.nextTime = 0;
-        this.setState('suspended', 'Paused by the browser. Tap Listen to resume.');
+      if (!this.want || !this.ctx) return;
+      if (this.ctx.state === 'running') {
+        // Back from a pause, or the page was frozen: start a fresh stream rather than playing
+        // whatever piled up in the socket meanwhile.
+        if (this.state === 'suspended' || this.frozen()) this.connect();
+      } else if (performance.now() - this.startedAt > AUDIO_START_GRACE_MS) {
+        // 'suspended' (backgrounded, or no gesture) or 'interrupted' (iOS: call, Siri, another app).
+        // A stale 'suspended' event right after a tap (the previous Stop's suspend()) is ignored;
+        // the 100 ms check below catches a context that really never starts.
+        this.pauseForBrowser();
       }
     },
 
-    /** Tries to resume after the page comes back (allowed once the user has tapped before). */
+    /**
+     * The browser stopped our AudioContext: close the stream (nothing can play, and the server
+     * would otherwise keep sending into a socket that piles up) and offer Resume.
+     */
+    pauseForBrowser() {
+      if (!this.want || this.state === 'suspended') return;
+      this.gen += 1;
+      if (this.abort) { try { this.abort.abort(); } catch (e) { /* ignore */ } }
+      this.abort = null;
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+      clearInterval(this.stallTimer);
+      this.stallTimer = null;
+      this.resetBuffer();
+      this.level = { rms: DB_FLOOR, peak: DB_FLOOR, at: 0 };
+      const interrupted = this.ctx && this.ctx.state === 'interrupted';
+      this.setState('suspended', interrupted
+        ? 'Paused: a call or another app is using the audio. Tap Resume.'
+        : 'Paused by the browser. Tap Resume.');
+    },
+
+    /** Connected, but no bytes for a while: the page was frozen (iOS background) or the link died. */
+    frozen() {
+      return (this.state === 'buffering' || this.state === 'playing')
+        && performance.now() - this.lastData > AUDIO_FROZEN_MS;
+    },
+
+    /**
+     * The page is visible again (visibilitychange, pageshow, focus). Resumes the context if the
+     * browser allows it without a tap (a statechange then reconnects), reconnects a frozen
+     * stream, and skips the backoff of a pending retry.
+     */
     wake() {
-      if (!this.want || !this.ctx || this.ctx.state === 'running') return;
-      try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+      if (!this.want || !this.ctx) return;
+      if (this.ctx.state !== 'running') {
+        try { const p = this.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+        return;
+      }
+      if (this.state === 'suspended' || this.state === 'waiting' || this.frozen()) {
+        this.retryDelay = 0;
+        this.connect();
+      }
     },
 
     resetBuffer() {
@@ -1267,6 +1324,8 @@ enum WebAssetSources {
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.gain);
+      // Detach finished nodes promptly (WebKit keeps connected nodes around longer).
+      src.onended = () => { try { src.disconnect(); } catch (e) { /* ignore */ } };
       src.start(this.nextTime);
       this.nextTime += len / AUDIO_RATE;
       this.stats.buffers += 1;
@@ -1331,13 +1390,33 @@ enum WebAssetSources {
   };
   window.scannerDeckAudioDebug = () => LiveAudio.debug();
 
-  // While buffering, flip to 'playing' once the first scheduled audio reaches the output.
   setInterval(() => {
     const A = LiveAudio;
-    if (A.want && A.state === 'buffering' && A.ctx && A.nextTime && A.ctx.currentTime >= A.playStart) A.setState('playing', '');
+    if (!A.want || !A.ctx) return;
+    // While buffering, flip to 'playing' once the first scheduled audio reaches the output.
+    if (A.state === 'buffering' && A.nextTime && A.ctx.currentTime >= A.playStart) A.setState('playing', '');
+    // The context never started, or stopped without a statechange event (older WebKit).
+    if (A.ctx.state !== 'running' && A.state !== 'suspended' && A.state !== 'error'
+      && performance.now() - A.startedAt > AUDIO_START_GRACE_MS) A.pauseForBrowser();
   }, 100);
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) LiveAudio.wake(); });
+  window.addEventListener('pageshow', () => LiveAudio.wake());
+  window.addEventListener('focus', () => LiveAudio.wake());
+  document.addEventListener('resume', () => LiveAudio.wake()); // Page Lifecycle: unfrozen (Chrome)
+  // Any tap while the browser has us paused may resume the context (iOS only allows that inside a
+  // gesture); the statechange to 'running' then reconnects. touchend is what iOS counts as a gesture.
+  function resumeOnGesture(ev) {
+    const A = LiveAudio;
+    if (!A.want || !A.ctx || A.ctx.state === 'running') return;
+    // Listen/Resume and the header chip handle their own taps. Resuming here first would let the
+    // statechange relabel Resume as Stop before the click lands, and the click would then stop.
+    const t = ev.target;
+    if (t && t.closest && t.closest('.listen-btn, #audio-chip')) return;
+    A.ensureContext();
+  }
+  document.addEventListener('touchend', resumeOnGesture, { capture: true, passive: true });
+  document.addEventListener('click', resumeOnGesture, true);
 
   /** Server-side audio status (GET /api/audio, SSE `audio`). null = not loaded, { unsupported: true } = old app. */
   function applyAudio(a) {
@@ -1398,7 +1477,11 @@ enum WebAssetSources {
   function AudioCard() {
     const listenBtn = h('button', {
       type: 'button', class: 'btn primary listen-btn',
-      onclick: () => { if (LiveAudio.want) LiveAudio.stop(); else LiveAudio.start(); },
+      onclick: () => {
+        if (!LiveAudio.want) LiveAudio.start();
+        else if (LiveAudio.state === 'suspended') LiveAudio.resume();
+        else LiveAudio.stop();
+      },
     });
     const stateEl = h('span', { class: 'audio-state', role: 'status' });
     const recCall = h('span', { class: 'rec-call', hidden: true, title: 'A call is being recorded' },
@@ -1450,10 +1533,11 @@ enum WebAssetSources {
       show(card, !(a && a.unsupported));
       if (a && a.unsupported) return;
       const want = LiveAudio.want;
+      const paused = want && LiveAudio.state === 'suspended';
       clear(listenBtn);
-      appendKids(listenBtn, [icon(want ? 'stop' : 'speaker'), want ? 'Stop' : 'Listen']);
-      listenBtn.classList.toggle('primary', !want);
-      listenBtn.classList.toggle('active', want);
+      appendKids(listenBtn, [icon(want && !paused ? 'stop' : 'speaker'), paused ? 'Resume' : want ? 'Stop' : 'Listen']);
+      listenBtn.classList.toggle('primary', !want || paused);
+      listenBtn.classList.toggle('active', want && !paused);
       listenBtn.setAttribute('aria-pressed', want ? 'true' : 'false');
       const n = serverNotice(a);
       listenBtn.disabled = !want && !!(a && (a.available === false || !a.running));
@@ -1465,7 +1549,11 @@ enum WebAssetSources {
       switch (LiveAudio.state) {
         case 'connecting': text = 'Connecting…'; break;
         case 'buffering': text = 'Buffering…'; break;
-        case 'playing': text = 'Live'; cls = 'ok'; break;
+        case 'playing':
+          // Older iOS (no navigator.audioSession) mutes Web Audio when the ring switch is on silent.
+          text = IS_IOS && !navigator.audioSession ? 'Live · No sound? Turn off Silent mode.' : 'Live';
+          cls = 'ok';
+          break;
         case 'waiting': {
           const left = Math.max(0, Math.ceil((LiveAudio.retryAt - Date.now()) / 1000));
           text = LiveAudio.message + (left > 0 ? ' Retrying in ' + left + ' s…' : ' Retrying…');
@@ -1536,7 +1624,8 @@ enum WebAssetSources {
     if (!chip) return;
     chip.hidden = !LiveAudio.want;
     chip.classList.toggle('warn', LiveAudio.state === 'waiting' || LiveAudio.state === 'suspended' || LiveAudio.state === 'error');
-    chip.title = LiveAudio.want ? 'Listening to the scanner. Click to stop.' : '';
+    chip.title = !LiveAudio.want ? '' : LiveAudio.state === 'suspended'
+      ? 'Listening is paused. Click to stop.' : 'Listening to the scanner. Click to stop.';
   });
 
   // ---------------------------------------------------------------------------
@@ -3867,15 +3956,21 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
   .disp-system { font-size: 17px; }
 
   .recent-row { grid-template-columns: 74px minmax(0, 1fr) auto 34px; }
-  .audio-chip { margin-left: auto; min-height: 32px; }
+  .audio-chip { margin-left: auto; min-height: 32px; position: relative; }
+  /* Visually compact, but a full 44 pt touch target. */
+  .audio-chip::after { content: ""; position: absolute; inset: -6px -6px; }
   .audio-chip + .link-state { margin-left: 0; }
   .ids-chip { margin-left: auto; }
   .ids-chip:not([hidden]) ~ .audio-chip, .ids-chip:not([hidden]) ~ .link-state { margin-left: 0; }
   .audio-chip .audio-chip-label { display: none; }
-  .listen-btn { flex: 1 1 auto; }
+  .listen-btn { flex: 1 1 auto; touch-action: manipulation; }
+  .audio-card .level-row { min-height: var(--tap); }
+  .audio-card input[type="range"] { height: var(--tap); touch-action: manipulation; }
   .audio-state { flex-basis: 100%; }
   .hits-table .clip-btn.hit-clip { width: 32px; height: 32px; }
-  .r-chan .hit-clip { width: 24px; height: 24px; margin: -4px 6px -4px 0; vertical-align: -6px; }
+  .r-chan .hit-clip { width: 24px; height: 24px; margin: -4px 6px -4px 0; vertical-align: -6px; position: relative; }
+  .r-chan .hit-clip::after { content: ""; position: absolute; inset: -10px; }
+  .recent-row .r-chan { padding-block: 6px; margin-block: -6px; } /* room so overflow: hidden doesn't clip the button */
   .recent-row .r-dept { display: none; }
 
   .pickers { grid-template-columns: minmax(0, 1fr); }
