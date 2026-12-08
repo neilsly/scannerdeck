@@ -21,6 +21,8 @@ struct ActivityView: View {
     @AppStorage("activity.encryptionFilter") private var encryptionFilter: EncryptionFilter = .showAll
     @State private var showStart = false
     @State private var showImport = false
+    /// "Program From What I Heard" sheet for this system/site.
+    @State private var programFromHeard: HeardSheetTarget?
     @StateObject private var player = ClipPlayer()
     @State private var rrSystemIDText = ""
     @State private var message: String?
@@ -45,7 +47,13 @@ struct ActivityView: View {
             Button { showImport = true } label: { Label("Import from SD Card", systemImage: "sdcard") }
                 .help("Import Discovery runs the scanner logged on its own")
             Button { showStart = true } label: { Label("Start Discovery", systemImage: "play.circle") }
+            Button {
+                if let system, let site { programFromHeard = HeardSheetTarget(system: system, site: site) }
+            } label: { Label("Program From What I Heard", systemImage: "wand.and.stars") }
+                .help("Suggest favorites from the talkgroups heard on this site (e.g. after a few days of ID Search)")
+                .disabled(system == nil || site == nil)
         }
+        .sheet(item: $programFromHeard) { t in ProgramFromHeardSheet(system: t.system, site: t.site) }
         .sheet(isPresented: $showStart) { StartDiscoverySheet { showImport = true } }
         .sheet(isPresented: $showImport) { DiscoveryImportSheet(onImported: show) }
         .onAppear { pickDefaults(); activity.scanCard() }
@@ -329,6 +337,9 @@ struct ActivityView: View {
                 }
                 .fixedSize()
                 .disabled(target == nil || addable.isEmpty)
+                Button("Program From What I Heard…") { programFromHeard = HeardSheetTarget(system: system, site: site) }
+                    .fixedSize()
+                    .help("Pick favorites from everything heard here, with suggestions based on how often each talkgroup was heard")
                 Menu("Clear History") {
                     Button("Clear \(site.isEmpty ? "this site" : site)", role: .destructive) { activity.clear(system: system, site: site) }
                     Button("Clear all of \(system)", role: .destructive) { activity.clear(system: system, site: nil) }
