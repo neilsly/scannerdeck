@@ -155,8 +155,8 @@ struct AudioSettings: View {
     }
 
     var body: some View {
-        ScrollView {
-            Form {
+        Form {
+            SwiftUI.Section {
                 Picker("Input", selection: $audio.inputUID) {
                     Text("Automatic (the first \"Line\" input)").tag("")
                     ForEach(audio.devices) { d in
@@ -168,9 +168,14 @@ struct AudioSettings: View {
                 }
                 LabeledContent("Status") {
                     if audio.isRunning, let name = audio.deviceName {
-                        Label("Capturing from \(name)\(audio.formatDescription.map { " (\($0))" } ?? "")",
-                              systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        Label {
+                            Text("Capturing from \(name)\(audio.formatDescription.map { " (\($0))" } ?? "")")
+                                .multilineTextAlignment(.trailing)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "checkmark.circle.fill")
+                        }
+                        .foregroundStyle(.green)
                     } else {
                         Label(audio.permission == .notDetermined ? "Waiting for microphone access" : "Not capturing",
                               systemImage: "circle")
@@ -186,32 +191,34 @@ struct AudioSettings: View {
                 }
                 .help("Some line inputs carry the signal with opposite polarity on left and right. Mixing them as "
                     + "L+R then cancels the voice and keeps any hum; L−R does the opposite. Automatic decides from calls.")
-                LevelMeterBar(meter: audio.meter, active: audio.isRunning)
+                LabeledContent("Level") {
+                    LevelMeterBar(meter: audio.meter, active: audio.isRunning)
+                        .frame(maxWidth: 260)
+                }
                 AudioProblem()
+            }
 
-                Divider()
+            SwiftUI.Section {
                 Toggle("Listen on this Mac", isOn: $audio.listen)
-                LabeledContent("Listen volume") {
+                LabeledContent("Volume") {
                     Slider(value: $audio.volume, in: 0 ... 1).frame(maxWidth: 220)
                 }
                 .disabled(!audio.listen)
+            }
 
-                Divider()
+            SwiftUI.Section {
                 Toggle("Record every trunked call", isOn: $audio.record)
-                Stepper(value: $audio.preRoll, in: AudioStore.preRollRange, step: 0.1) {
-                    Text(String(format: "Keep before each call: %.1f s", audio.preRoll))
-                }
-                .disabled(!audio.record)
-                Stepper(value: $audio.postRoll, in: AudioStore.postRollRange, step: 0.1) {
-                    Text(String(format: "Keep after each call: %.1f s", audio.postRoll))
-                }
-                .disabled(!audio.record)
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                SettingsStepper("Keep before each call", value: $audio.preRoll, in: AudioStore.preRollRange, step: 0.1,
+                                display: String(format: "%.1f s", audio.preRoll))
+                    .disabled(!audio.record)
+                SettingsStepper("Keep after each call", value: $audio.postRoll, in: AudioStore.postRollRange, step: 0.1,
+                                display: String(format: "%.1f s", audio.postRoll))
+                    .disabled(!audio.record)
+            } footer: {
+                SettingsFootnote(caption)
+            }
 
-                Divider()
+            SwiftUI.Section {
                 Picker("Keep recordings", selection: $audio.clipMaxAgeDays) {
                     ForEach(ageChoices, id: \.self) { days in
                         Text(Self.ageLabel(days)).tag(days)
@@ -224,26 +231,27 @@ struct AudioSettings: View {
                 }
                 LabeledContent("Recordings") {
                     HStack(spacing: 8) {
-                        Text(usageText).monospacedDigit()
                         if audio.isCleaningClips { ProgressView().controlSize(.small) }
+                        Text(usageText).monospacedDigit()
                     }
                 }
-                HStack {
+                LabeledContent {
                     Button("Clean Up Now") { audio.cleanUpClipsNow() }
                         .disabled(audio.isCleaningClips || activity.clipsRoot == nil)
+                } label: {
                     if let note = audio.lastCleanupNote {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
+                        Text(note).foregroundStyle(.secondary)
+                    } else {
+                        Text("Clean up")
                     }
                 }
-                Text("Live recordings older than the age limit are deleted, then the oldest until they fit in the "
-                    + "space limit. This runs at launch, every hour and after new calls. Clips imported from "
+            } footer: {
+                SettingsFootnote("Live recordings older than the age limit are deleted, then the oldest until they fit "
+                    + "in the space limit. This runs at launch, every hour and after new calls. Clips imported from "
                     + "Discovery runs are never deleted.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(20)
         }
+        .formStyle(.grouped)
     }
 
     /// The standard choices, plus the saved value if it's something else (set by hand).
