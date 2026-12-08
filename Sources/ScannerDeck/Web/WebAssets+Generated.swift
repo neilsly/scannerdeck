@@ -2069,11 +2069,28 @@ enum WebAssetSources {
   // Hits view
   // ---------------------------------------------------------------------------
 
+  /** Lowercase, accents dropped, each run of punctuation/space → one space ("10-4." → "10 4"). */
+  function searchNormalize(s) {
+    return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+
+  /** Same rules as TextSearch.matches on the Mac: fields and transcript, ignoring case and punctuation. */
   function hitMatches(hit, q) {
-    if (!q) return true;
-    const needle = q.toLocaleLowerCase();
-    return [hit.system, hit.department, hit.channel, hit.tgid, hit.frequency, hit.unitID]
-      .some(v => v && String(v).toLocaleLowerCase().indexOf(needle) >= 0);
+    const raw = (q || '').trim();
+    if (!raw) return true;
+    const fields = [hit.system, hit.department, hit.channel, hit.tgid, hit.frequency, hit.unitID, hit.transcript];
+    const needle = searchNormalize(raw);
+    if (!needle) {
+      const lower = raw.toLocaleLowerCase();
+      return fields.some(v => v && String(v).toLocaleLowerCase().indexOf(lower) >= 0);
+    }
+    return fields.some(v => v && searchNormalize(v).indexOf(needle) >= 0);
+  }
+
+  /** The hit's transcript under its channel name, when it has one. */
+  function hitTranscript(hit) {
+    return hit && hit.transcript ? h('div', { class: 'hit-transcript', title: hit.transcript }, hit.transcript) : null;
   }
 
   function HitsView(root, params) {
@@ -2081,7 +2098,7 @@ enum WebAssetSources {
     let filtered = null; // server results when q is set
     let matched = 0;
 
-    const search = h('input', { type: 'search', class: 'search', placeholder: 'Filter hits', value: q, 'aria-label': 'Filter hits', enterkeyhint: 'search' });
+    const search = h('input', { type: 'search', class: 'search', placeholder: 'Filter hits & transcripts', value: q, 'aria-label': 'Filter hits and transcripts', enterkeyhint: 'search' });
     const csv = h('a', { class: 'btn', href: '/api/hits.csv', download: 'scanner-hits.csv' }, icon('download'), 'CSV');
     const clearBtn = button('Clear', async () => {
       if (!window.confirm('Clear the hit log? This also clears it in ScannerDeck on the Mac.')) return;
@@ -2113,7 +2130,7 @@ enum WebAssetSources {
           td('Dur', (Number(hit.durationSeconds) || 0).toFixed(1) + 's', 'c-dur mono'),
           td('System', hit.system, 'c-sys'),
           td('Department', hit.department, 'c-dept'),
-          td('Channel', [hitClipButton(hit), hit.channel, rrTag(hit)], 'c-chan'),
+          td('Channel', [hitClipButton(hit), hit.channel, rrTag(hit), hitTranscript(hit)], 'c-chan'),
           td('Freq', hit.frequency, 'c-freq mono'),
           td('TGID', hit.tgid, 'c-tgid mono'),
           td('Unit ID', hit.unitID, 'c-uid mono'),
@@ -3461,6 +3478,10 @@ th.sortable { padding: 0; }
 th.sorted { color: var(--accent); }
 
 .hits-table .c-chan { font-weight: 600; }
+.hit-transcript {
+  font-weight: 400; font-size: 12.5px; color: var(--fg-2); white-space: normal; max-width: 52ch;
+  margin-top: 2px; overflow-wrap: anywhere;
+}
 .hits-table td { white-space: nowrap; }
 .hits-table .c-sys, .hits-table .c-dept, .hits-table .c-site { white-space: normal; min-width: 100px; }
 

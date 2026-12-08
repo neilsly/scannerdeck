@@ -13,6 +13,8 @@ struct SettingsView: View {
                 .tabItem { Label("Scanner", systemImage: "dot.radiowaves.left.and.right") }
             AudioSettings()
                 .tabItem { Label("Audio", systemImage: "waveform") }
+            TranscriptionSettings()
+                .tabItem { Label("Transcription", systemImage: "text.bubble") }
             WebAccessSettings()
                 .tabItem { Label("Web Access", systemImage: "network") }
         }

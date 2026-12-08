@@ -188,9 +188,12 @@ struct HitDTO: Encodable {
     var clipURL: String?
     /// Channel/department came from RadioReference (the talkgroup isn't in favorites).
     var nameFromRR: Bool
+    /// What was said, from the clip's on-device transcript; absent until transcribed.
+    var transcript: String?
 
     init(_ h: HitRecord, clips: ClipCatalog? = nil) {
         nameFromRR = h.nameFromRR
+        transcript = h.transcript
         if let clip = h.clip, let clips {
             let id = clips.id(for: clip)
             if clips.url(for: id) != nil { clipURL = "/clips/\(id).wav" }

@@ -55,6 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSMicrophoneUsageDescription</key><string>ScannerDeck listens to the scanner's audio from your USB audio input to play it, stream it to Web Access and record each call.</string>
     <key>NSLocalNetworkUsageDescription</key><string>ScannerDeck serves its web interface to devices on your network when you turn on Web Access.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>ScannerDeck transcribes recorded scanner calls on this Mac so you can read and search them. Audio never leaves the Mac.</string>
 </dict>
 </plist>
 PLIST

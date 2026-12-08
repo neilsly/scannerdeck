@@ -140,13 +140,17 @@ final class WebEventHub {
         server.broadcast(e)
     }
 
-    /// What has been announced per hit beyond its insert: bit 0 clip, bit 1 RadioReference name.
+    /// What has been announced per hit beyond its insert: bit 0 clip, bit 1 RadioReference
+    /// name, bit 2 transcript.
     private var sentExtras: [UUID: Int] = [:]
 
-    private static func extras(_ h: HitRecord) -> Int { (h.clip != nil ? 1 : 0) | (h.nameFromRR ? 2 : 0) }
+    private static func extras(_ h: HitRecord) -> Int {
+        (h.clip != nil ? 1 : 0) | (h.nameFromRR ? 2 : 0) | (h.transcript != nil ? 4 : 0)
+    }
 
-    /// A clip is attached after its call ends, and RadioReference names can arrive for hits
-    /// already listed, often ones that are no longer the newest; send an update for those.
+    /// A clip is attached after its call ends (and its transcript after that), and
+    /// RadioReference names can arrive for hits already listed, often ones that are no longer
+    /// the newest; send an update for those.
     private func sendNewClips() {
         let recent = api.scanner.hits.prefix(200)
         for h in recent {
