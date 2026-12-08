@@ -18,6 +18,8 @@ struct HitRecord: Identifiable, Hashable {
     var nameFromRR = false
     /// The live recording of this transmission (`LIVE_….wav`), once its clip is finished.
     var clip: URL?
+    /// What was said, from the clip's on-device transcript (see `TranscriptionStore`).
+    var transcript: String?
 
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
@@ -582,10 +584,18 @@ final class ScannerController: ObservableObject {
         for i in updated.indices {
             if let clip = updated[i].clip, paths.contains(clip.standardizedFileURL.path) {
                 updated[i].clip = nil
+                updated[i].transcript = nil
                 changed = true
             }
         }
         if changed { hits = updated }
+    }
+
+    /// Sets `transcript` on the hits recorded in `clip`.
+    func attachTranscript(_ text: String, clip: URL) {
+        for i in hits.indices where hits[i].clip == clip && hits[i].transcript != text {
+            hits[i].transcript = text
+        }
     }
 
     func log(_ direction: ConsoleLine.Direction, _ text: String) {
@@ -609,10 +619,10 @@ final class ScannerController: ObservableObject {
     nonisolated static func hitsCSV(_ hits: [HitRecord]) -> String {
         let fmt = ISO8601DateFormatter()
         func q(_ s: String) -> String { "\"\(s.replacingOccurrences(of: "\"", with: "\"\""))\"" }
-        var csv = "start,duration_s,system,department,channel,frequency,tgid,unit_id,site\n"
+        var csv = "start,duration_s,system,department,channel,frequency,tgid,unit_id,site,transcript\n"
         for h in hits.reversed() {
             csv += [fmt.string(from: h.start), String(format: "%.1f", h.duration), q(h.system), q(h.department),
-                    q(h.channel), q(h.frequency), q(h.tgid), q(h.unitID), q(h.site)].joined(separator: ",") + "\n"
+                    q(h.channel), q(h.frequency), q(h.tgid), q(h.unitID), q(h.site), q(h.transcript ?? "")].joined(separator: ",") + "\n"
         }
         return csv
     }

@@ -5,7 +5,8 @@ import Foundation
 ///
 /// Only files whose names match `ClipPaths.liveClipFileName` (`LIVE_SS-MM-HH_DD-MM-YYYY[_n].wav`)
 /// are ever considered. Discovery clips imported from the SD card share the same tree but are
-/// never counted or deleted.
+/// never counted or deleted. A deleted clip's transcript sidecar (`ClipTranscript.sidecarURL`)
+/// is deleted with it.
 ///
 /// **Age** is the file's modification date: when the recorder last wrote to it, i.e. when the
 /// call ended. The time in the name is local wall-clock time with no zone, so it is ambiguous
@@ -172,6 +173,11 @@ public enum ClipRetention {
             else { result.failed.append(c.url); continue }
             do {
                 try fm.removeItem(at: c.url)
+                // Its transcript sidecar (LIVE_x.json) goes with it; only a regular file, never a link.
+                let sidecar = ClipTranscript.sidecarURL(for: c.url)
+                if let a = try? fm.attributesOfItem(atPath: sidecar.path), (a[.type] as? FileAttributeType) == .typeRegular {
+                    try? fm.removeItem(at: sidecar)
+                }
                 result.deleted.append(c.url)
                 result.deletedBytes += c.bytes
                 deletedPaths.insert(c.url.path)

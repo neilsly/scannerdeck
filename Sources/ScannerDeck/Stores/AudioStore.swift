@@ -154,6 +154,8 @@ final class AudioStore: ObservableObject {
 
     private weak var scanner: ScannerController?
     private weak var activity: ActivityStore?
+    /// Called with each finished clip's file, after it's indexed and attached to its hits.
+    var onClipFinished: ((URL) -> Void)?
     private var attached = false
 
     private var engine: AVAudioEngine?
@@ -533,6 +535,7 @@ final class AudioStore: ObservableObject {
     private func clipFinished(_ clip: CallClipRecorder.FinishedClip) {
         activity?.addClip(clip.url, system: clip.info.system, site: clip.info.site, tgid: clip.info.tgid)
         scanner?.attachClip(clip)
+        onClipFinished?(clip.url)
         log(String(format: "Recorded %@ (%.1f s, TGID %@%@)", clip.url.lastPathComponent, clip.duration, clip.info.tgid,
                    clip.isContinuation ? ", continued" : ""))
         if var usage = clipUsage,

@@ -143,8 +143,8 @@ extension WebAPI {
     private func filteredHits(_ q: String?) -> [HitRecord] {
         guard let q = q?.trimmingCharacters(in: .whitespaces), !q.isEmpty else { return scanner.hits }
         return scanner.hits.filter {
-            [$0.system, $0.department, $0.channel, $0.tgid, $0.frequency, $0.unitID]
-                .contains { $0.localizedCaseInsensitiveContains(q) }
+            TextSearch.matches(q, in: [$0.system, $0.department, $0.channel, $0.tgid, $0.frequency, $0.unitID,
+                                       $0.transcript])
         }
     }
 
