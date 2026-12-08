@@ -50,12 +50,17 @@ final class ScannerController: ObservableObject {
     /// The trunked system that went back to ID Scan although it was in ID Search: talkgroups
     /// outside favorites stop showing up. Cleared when it's back on or the user keeps it off.
     @Published private(set) var idSearchLost: String?
-    /// Trunked systems the user wants in ID Search: seen in ID Search, or turned on here.
-    private var idSearchSystems = Set(UserDefaults.standard.stringArray(forKey: "scanner.idSearchSystems") ?? []) {
-        didSet { UserDefaults.standard.set(idSearchSystems.sorted(), forKey: "scanner.idSearchSystems") }
+    /// Which trunked systems the user wants in ID Search (persisted), the lost one, and the
+    /// confirmation of `setIDSearch`'s key presses. Publishes `idSearch` / `idSearchLost`.
+    private var idSearchWatch = IDSearchWatch(wanted: Set(UserDefaults.standard.stringArray(forKey: "scanner.idSearchSystems") ?? [])) {
+        didSet {
+            if idSearchWatch.wanted != oldValue.wanted {
+                UserDefaults.standard.set(idSearchWatch.wanted.sorted(), forKey: "scanner.idSearchSystems")
+            }
+            if idSearch != idSearchWatch.current { idSearch = idSearchWatch.current }
+            if idSearchLost != idSearchWatch.lost { idSearchLost = idSearchWatch.lost }
+        }
     }
-    /// While `setIDSearch` toggles, the in-between popups aren't the user's doing.
-    private var togglingIDSearch = false
     @Published private(set) var lastUpdate: Date?
     @Published var hits: [HitRecord] = []
     @Published private(set) var console: [ConsoleLine] = []
@@ -89,7 +94,7 @@ final class ScannerController: ObservableObject {
     /// Called when the scanner starts scanning a trunked system (by name), so its
     /// RadioReference talkgroup names can be fetched ahead of ID Search hits.
     var onTrunkedSystemSeen: ((String) -> Void)?
-    private var lastTrunkedSystem: String?
+    private var lastTrunkedSystem: (name: String, at: Date)?
     /// Records live audio of trunked calls (start/end of each hit). Also how the web layer can
     /// reach the audio store.
     weak var audio: AudioStore?
@@ -161,6 +166,8 @@ final class ScannerController: ObservableObject {
         stallRestarts = 0
         menu = nil
         menuRequestedAt = nil
+        idSearchWatch.disconnected()
+        lastTrunkedSystem = nil
         state = .disconnected
         closeOpenHit() // must run before clearing the key, or the in-progress call is lost
         activeHitKey = nil
@@ -205,51 +212,49 @@ final class ScannerController: ObservableObject {
         if changed { hits = updated }
     }
 
-    /// Records what the display says about ID Search and spots it switching off on its own.
-    private func noteIDSearch(_ on: Bool, info: ScannerInfo) {
-        idSearch = on
-        guard !togglingIDSearch, !info.isInMenu, let system = info.systemName else { return }
-        if on {
-            idSearchSystems.insert(system)
-            if idSearchLost != nil { idSearchLost = nil }
-        } else if idSearchSystems.contains(system), idSearchLost != system {
-            idSearchLost = system
-            log(.info, "ID Search switched off on \(system): only favorites will be heard")
-        }
-    }
-
     /// The user meant to leave ID Search off: stop warning about it.
     func keepIDSearchOff() {
-        if let system = idSearchLost ?? info?.systemName { idSearchSystems.remove(system) }
-        idSearchLost = nil
+        idSearchWatch.keepOff(current: info)
     }
 
-    enum IDSearchResult: Equatable { case done, alreadySet, notTrunked, notConnected, unconfirmed }
+    enum IDSearchResult: Equatable { case done, alreadySet, notTrunked, notConnected, unconfirmed, busy, otherSystem }
+
+    /// Turns ID Search back on for the system the warning is about. Func, E toggles the system
+    /// on screen, so when the scanner is scanning several systems wait (up to 3 s) for it to
+    /// show that one rather than toggle another.
+    func turnLostIDSearchBackOn() async -> IDSearchResult {
+        guard let key = idSearchWatch.lostKey else { return await setIDSearch(true) }
+        for _ in 0 ..< 30 {
+            guard isConnected else { return .notConnected }
+            if let info, !info.isInMenu, IDSearchWatch.key(for: info) == key { return await setIDSearch(true) }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return .otherSystem
+    }
 
     /// Switches the trunked system being scanned to ID Search (stop on every talkgroup) or ID
     /// Scan. The scanner toggles it with Func then E/Yes and shows "<system> ID Search On/Off",
     /// so press, read the popup, and press again if it landed the wrong way.
     func setIDSearch(_ on: Bool) async -> IDSearchResult {
         guard isConnected else { return .notConnected }
-        guard let info, info.isTrunked, !info.isInMenu else { return .notTrunked }
-        let system = info.systemName ?? ""
-        func settle() {
-            if on { idSearchSystems.insert(system) } else { idSearchSystems.remove(system) }
-            if idSearchLost == system || !on { idSearchLost = nil }
-        }
-        if idSearch == on { settle(); return .alreadySet }
-        togglingIDSearch = true
-        defer { togglingIDSearch = false }
+        guard let info, info.isTrunked, !info.isInMenu, let key = IDSearchWatch.key(for: info) else { return .notTrunked }
+        // Two toggles at once (the Mac app and a web page) would undo each other.
+        guard !idSearchWatch.toggling else { return .busy }
+        if idSearch == on { idSearchWatch.settled(on, key: key); return .alreadySet }
+        idSearchWatch.beginToggle(key: key)
+        defer { idSearchWatch.endToggle() }
         for _ in 0 ..< 2 {
-            idSearch = nil
             press(.function)
             try? await Task.sleep(for: .milliseconds(300))
+            // Only what the scanner shows after this press counts: the display still says
+            // "ID Scanning..." / "ID Searching..." (or an earlier popup) until it handles it.
+            idSearchWatch.arm()
             press(.enter)
             for _ in 0 ..< 30 { // up to 3 s for the popup
                 try? await Task.sleep(for: .milliseconds(100))
-                if let s = idSearch {
+                if let s = idSearchWatch.confirmation {
                     if s == on {
-                        settle()
+                        idSearchWatch.settled(on, key: key)
                         log(.info, "ID Search \(on ? "on" : "off") for \(info.systemName ?? "the system")")
                         return .done
                     }
@@ -411,9 +416,14 @@ final class ScannerController: ObservableObject {
                     send(ScannerCommand.chooseSerialPort) // answer the boot-time USB prompt
                 }
                 self.info = info
-                if let s = info.idSearch { noteIDSearch(s, info: info) }
-                if info.isTrunked, let system = info.systemName, system != lastTrunkedSystem {
-                    lastTrunkedSystem = system
+                if case let .lost(system) = idSearchWatch.observe(info) {
+                    log(.info, "ID Search switched off on \(system): only favorites will be heard")
+                }
+                // Again every 10 minutes on the same system, so a fetch that failed (offline,
+                // no RadioReference login yet) or a table gone stale is retried.
+                if info.isTrunked, let system = info.systemName,
+                   system != lastTrunkedSystem?.name || Date().timeIntervalSince(lastTrunkedSystem?.at ?? .distantPast) > 600 {
+                    lastTrunkedSystem = (system, Date())
                     onTrunkedSystemSeen?(system)
                 }
                 lastUpdate = Date()
@@ -444,6 +454,8 @@ final class ScannerController: ObservableObject {
                     startPolling() // older firmware: fall back to polling GSI
                 case ScannerCommand.menuStatus:
                     menuRequestedAt = nil // MSI,ERR / NG: not available on this screen
+                case "KEY":
+                    if idSearchWatch.toggling { idSearchWatch.keyAcknowledged() }
                 default: break
                 }
                 if command != "PSI" || showStatusPacketsInConsole { log(.received, raw) }
@@ -544,8 +556,12 @@ final class ScannerController: ObservableObject {
     private func finishHit() {
         guard let hit = hits.first, CallRecord.isTalkgroupID(hit.tgid) else { return }
         audio?.callEnded(hit)
+        // The history keeps what the scanner called the talkgroup: a RadioReference name would
+        // pass for one the scanner gave (and stay if the system is matched to RR differently).
+        let rr = hit.nameFromRR
         activity?.record(CallRecord(start: hit.start, end: hit.end, system: hit.system, site: hit.site,
-                                    tgid: hit.tgid, name: hit.channel, department: hit.department,
+                                    tgid: hit.tgid, name: rr ? "TGID \(CallRecord.normalize(tgid: hit.tgid))" : hit.channel,
+                                    department: rr ? "" : hit.department,
                                     unitID: hit.unitID, frequency: hit.frequency))
     }
 

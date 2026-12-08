@@ -129,7 +129,8 @@ struct ScannerDisplay: View {
             Text(info?.departmentName ?? rrName?.description ?? " ")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            Text(info?.channelName ?? rrName.map { "\($0.name) · RR" } ?? " ")
+            Text(info?.channelName ?? rrName.map { "\($0.name) · RR" }
+                ?? info?.tgid.map { "TGID \(CallRecord.normalize(tgid: $0))" } ?? " ")
                 .font(.system(size: 30, weight: .bold, design: .rounded))
                 .foregroundStyle(info?.signal ?? 0 > 0 ? Color.accentColor : Color.primary)
                 .lineLimit(1)

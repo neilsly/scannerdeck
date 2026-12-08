@@ -576,6 +576,6 @@ struct LevelBody: Decodable { var value: Int }
 struct USBModeBody: Decodable { var mode: String }
 struct CommandBody: Decodable { var command: String }
 struct ConsoleOptionsBody: Decodable { var showStatusPackets: Bool }
-struct IDSearchBody: Decodable { var enabled: Bool?; var keepOff: Bool? }
+struct IDSearchBody: Decodable { var enabled: Bool?; var lost: Bool?; var keepOff: Bool? }
 struct RecordingBody: Decodable { var enabled: Bool }
 struct ImportBody: Decodable { var keys: [String] }

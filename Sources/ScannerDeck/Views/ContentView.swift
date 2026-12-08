@@ -152,7 +152,7 @@ struct ConnectionBadge: View {
 struct IDSearchLostBanner: View {
     @EnvironmentObject private var scanner: ScannerController
     @State private var working = false
-    @State private var failed = false
+    @State private var failure: String?
 
     var body: some View {
         if let system = scanner.idSearchLost {
@@ -160,22 +160,25 @@ struct IDSearchLostBanner: View {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("ID Search turned off on \(system)").font(.callout.weight(.semibold))
-                    Text(failed ? "The scanner didn't confirm. Try again, or press Func then E on the scanner."
-                                : "Only talkgroups in your favorites are being heard.")
+                    Text(failure ?? "Only talkgroups in your favorites are being heard.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if working { ProgressView().controlSize(.small) }
                 Button("Turn Back On") {
-                    working = true; failed = false
+                    working = true; failure = nil
                     Task {
-                        let result = await scanner.setIDSearch(true)
-                        failed = !(result == .done || result == .alreadySet)
+                        switch await scanner.turnLostIDSearchBackOn() {
+                        case .done, .alreadySet: failure = nil
+                        case .otherSystem:
+                            failure = "The scanner is on another system. Try again while it shows \(system), or press Func then E on the scanner then."
+                        default: failure = "The scanner didn't confirm. Try again, or press Func then E on the scanner."
+                        }
                         working = false
                     }
                 }
                 .disabled(working || !scanner.isConnected)
-                Button("Keep Off") { scanner.keepIDSearchOff(); failed = false }
+                Button("Keep Off") { scanner.keepIDSearchOff(); failure = nil }
                     .disabled(working)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)

@@ -1652,7 +1652,7 @@ enum WebAssetSources {
     const idsText = h('span', { class: 'banner-text' });
     const idsOnBtn = button('Turn Back On', async () => {
       idsOnBtn.disabled = true;
-      try { await attempt(post('/api/scanner/id-search', { enabled: true })); } finally { idsOnBtn.disabled = false; }
+      try { await attempt(post('/api/scanner/id-search', { enabled: true, lost: true })); } finally { idsOnBtn.disabled = false; }
     }, 'small');
     const idsBanner = h('div', { class: 'banner warn', hidden: true }, idsText, idsOnBtn,
       button('Keep Off', async () => { await attempt(post('/api/scanner/id-search', { keepOff: true })); }, 'small'));
@@ -1961,7 +1961,8 @@ enum WebAssetSources {
       show(listEl, !!(info && info.favoritesList != null));
       setText(systemEl, info && info.system != null ? info.system : ' ');
       setText(deptEl, info && info.department != null ? info.department : ' ');
-      setText(chanEl, info && info.channel != null ? info.channel + (info.nameFromRR ? ' · RR' : '') : ' ');
+      setText(chanEl, info && info.channel != null ? info.channel + (info.nameFromRR ? ' · RR' : '')
+        : info && info.tgid != null ? 'TGID ' + String(info.tgid).replace(/^[^:]*:/, '').trim() : ' ');
       chanEl.classList.toggle('active', !!(info && info.signal > 0));
       display.classList.toggle('offline', !connected);
       clear(fieldsEl);
