@@ -79,6 +79,7 @@ final class WebAPI {
 
         add("GET", "/api/activity") { [unowned self] _, _ in .json(ActivityOverviewDTO(activity)) }
         add("GET", "/api/activity/talkgroups") { [unowned self] r, _ in talkgroups(r) }
+        add("GET", "/api/activity/program-plan") { [unowned self] r, _ in programPlan(r) }
         add("POST", "/api/activity/recording") { [unowned self] r, _ in setRecording(r) }
 
         add("GET", "/api/discovery") { [unowned self] _, _ in .json(DiscoveryStateDTO(activity)) }

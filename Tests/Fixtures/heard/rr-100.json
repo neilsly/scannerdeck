@@ -1,0 +1,103 @@
+{
+ "entries": {
+  "11801": {
+   "alpha": "41SPHLSEC1",
+   "category": "Spectrum Health",
+   "description": "Security Dispatch",
+   "encryption": 0
+  },
+  "12627": {
+   "alpha": "50MSEM4",
+   "category": "Macomb County (50) EMS",
+   "description": "Medstar Ambulance Ops",
+   "encryption": 0
+  },
+  "13289": {
+   "alpha": "41MED2",
+   "category": "Kent County (41) EMS/Hospital",
+   "description": "Corewell Health Butterworth ER",
+   "encryption": 0
+  },
+  "13532": {
+   "alpha": "41FDN",
+   "category": "Kent County (41) Fire Operations",
+   "description": "Fire North",
+   "encryption": 0
+  },
+  "13552": {
+   "alpha": "41ALF",
+   "category": "Kent County (41) Fire Operations",
+   "description": "Algoma Fireground",
+   "encryption": 0
+  },
+  "13572": {
+   "alpha": "41RKF",
+   "category": "Kent County (41) Fire Operations",
+   "description": "Rockford Fireground",
+   "encryption": 0
+  },
+  "13626": {
+   "alpha": "41PGCN",
+   "category": "Kent County (41) Fire/EMS Paging",
+   "description": "Cannon Fire Paging",
+   "encryption": 0
+  },
+  "13744": {
+   "alpha": "41PGKW1",
+   "category": "Kent County (41) Fire/EMS Paging",
+   "description": "Kentwood Walma Dr Station 1 Paging",
+   "encryption": 0
+  },
+  "1397": {
+   "alpha": "I-EVENT33",
+   "category": "Statewide Event",
+   "description": "Event channel 33 (Law Enforcement)",
+   "encryption": 1
+  },
+  "23404": {
+   "alpha": "GRPD404",
+   "category": "Kent County (41) Grand Rapids City",
+   "description": "Police Ops 404",
+   "encryption": 2
+  },
+  "23446": {
+   "alpha": "GRANDCFP1",
+   "category": "MDOT - Grand Region",
+   "description": "Freeway Courtesy Patrol - Grand Rapids 1",
+   "encryption": 0
+  },
+  "3069": {
+   "alpha": "D6NORTH",
+   "category": "State Police District 6 - Grand Valley Region",
+   "description": "Grand Valley Region: North Dispatch (Posts 62, 63)",
+   "encryption": 0
+  },
+  "3187": {
+   "alpha": "08P911",
+   "category": "Barry County (08) Law Enforcement",
+   "description": "Police Dispatch",
+   "encryption": 0
+  },
+  "32220": {
+   "alpha": "63MABAS12",
+   "category": "Oakland County (63) Mutual Aid Box Alarm System (MABAS)",
+   "description": "Oakland County MABAS 12",
+   "encryption": 0
+  },
+  "3359": {
+   "alpha": "03ALTAC",
+   "category": "Allegan County (03) Central Dispatch",
+   "description": "Police Dispatch",
+   "encryption": 2
+  },
+  "7074": {
+   "alpha": "52EMS",
+   "category": "Marquette County (52) EMS / Hospital",
+   "description": "EMS Dispatch",
+   "encryption": 0
+  }
+ },
+ "fetchedAt": "2026-12-07T13:57:35Z",
+ "systemId": 100,
+ "systemName": "Michigan's Public Safety Communications System (MPSCS)"
+}
