@@ -689,15 +689,21 @@ progress.player-bar::-moz-progress-bar { background: var(--accent); }
   .disp-system { font-size: 17px; }
 
   .recent-row { grid-template-columns: 74px minmax(0, 1fr) auto 34px; }
-  .audio-chip { margin-left: auto; min-height: 32px; }
+  .audio-chip { margin-left: auto; min-height: 32px; position: relative; }
+  /* Visually compact, but a full 44 pt touch target. */
+  .audio-chip::after { content: ""; position: absolute; inset: -6px -6px; }
   .audio-chip + .link-state { margin-left: 0; }
   .ids-chip { margin-left: auto; }
   .ids-chip:not([hidden]) ~ .audio-chip, .ids-chip:not([hidden]) ~ .link-state { margin-left: 0; }
   .audio-chip .audio-chip-label { display: none; }
-  .listen-btn { flex: 1 1 auto; }
+  .listen-btn { flex: 1 1 auto; touch-action: manipulation; }
+  .audio-card .level-row { min-height: var(--tap); }
+  .audio-card input[type="range"] { height: var(--tap); touch-action: manipulation; }
   .audio-state { flex-basis: 100%; }
   .hits-table .clip-btn.hit-clip { width: 32px; height: 32px; }
-  .r-chan .hit-clip { width: 24px; height: 24px; margin: -4px 6px -4px 0; vertical-align: -6px; }
+  .r-chan .hit-clip { width: 24px; height: 24px; margin: -4px 6px -4px 0; vertical-align: -6px; position: relative; }
+  .r-chan .hit-clip::after { content: ""; position: absolute; inset: -10px; }
+  .recent-row .r-chan { padding-block: 6px; margin-block: -6px; } /* room so overflow: hidden doesn't clip the button */
   .recent-row .r-dept { display: none; }
 
   .pickers { grid-template-columns: minmax(0, 1fr); }
