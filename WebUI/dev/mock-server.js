@@ -305,6 +305,7 @@ const err = (res, status, code, message) => send(res, status, { error: { code, m
 
 function authed(req) {
   if (!LAN) return true;
+  if ((req.headers.authorization || '').toLowerCase() === 'bearer ' + CODE) return true; // as the app (scannerdeck-mcp)
   const cookie = req.headers.cookie || '';
   return cookie.split(/;\s*/).some(c => c === 'scannerdeck_code=' + CODE);
 }

@@ -27,6 +27,7 @@ Requires macOS 14+ and Xcode / Swift 5.10+.
 swift run ScannerDeck            # run from source
 swift test                       # unit tests
 ./scripts/build-app.sh           # produces build/ScannerDeck.app
+swift build -c release --product scannerdeck-mcp   # MCP server for AI tools (docs/MCP.md)
 ```
 
 Or download the signed, notarized app (Apple Silicon and Intel) from
@@ -124,6 +125,9 @@ Sources/ScannerKit/      Protocol, favorites format and RadioReference (no UI; u
   Web/                   HTTP server (Network.framework), parser, router, SSE, access rules, WAV headers
 Sources/ScannerDeck/     SwiftUI app (stores + views)
   Web/                   Web Access: server controller, JSON API handlers, DTOs, SSE event hub, embedded assets
+Sources/ScannerDeckMCP/  MCP server logic (JSON-RPC, tools) over the web API (docs/MCP.md)
+Sources/scannerdeck-mcp/ The stdio MCP server executable
 WebUI/                   Browser UI (HTML/CSS/JS), embedded by scripts/embed-web.sh
 Tests/ScannerKitTests/
+Tests/ScannerDeckMCPTests/
 ```
