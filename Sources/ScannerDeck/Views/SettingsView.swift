@@ -20,27 +20,71 @@ struct SettingsView: View {
     }
 }
 
+/// Explanatory text under a Settings section: secondary, wrapping, never truncated.
+struct SettingsFootnote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A Settings row: title on the left, the current value and a stepper on the right.
+struct SettingsStepper<Value: Strideable>: View {
+    let title: String
+    @Binding var value: Value
+    let range: ClosedRange<Value>
+    let step: Value.Stride
+    let display: String
+
+    init(_ title: String, value: Binding<Value>, in range: ClosedRange<Value>, step: Value.Stride, display: String) {
+        self.title = title
+        _value = value
+        self.range = range
+        self.step = step
+        self.display = display
+    }
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack(spacing: 6) {
+                Text(display).monospacedDigit()
+                Stepper(title, value: $value, in: range, step: step).labelsHidden()
+            }
+        }
+    }
+}
+
 struct RadioReferenceSettings: View {
     @EnvironmentObject private var rr: RadioReferenceStore
 
     var body: some View {
         Form {
-            TextField("Username", text: $rr.credentials.username)
-            SecureField("Password", text: $rr.credentials.password)
-            TextField("API App Key", text: $rr.credentials.appKey)
-            Text("Database access requires a RadioReference Premium subscription and a free Web Service application key from your RadioReference account. Credentials are stored in your login Keychain.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack {
-                Link("Get an API key…", destination: URL(string: "https://www.radioreference.com/account/api")!)
-                Spacer()
-                Button("Check & Save") { Task { await rr.validateAndSaveCredentials() } }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(rr.credentialCheck == .checking)
+            SwiftUI.Section {
+                TextField("Username", text: $rr.credentials.username, prompt: Text("Required"))
+                SecureField("Password", text: $rr.credentials.password, prompt: Text("Required"))
+                TextField("API App Key", text: $rr.credentials.appKey, prompt: Text("Required"))
+            } footer: {
+                SettingsFootnote("Database access requires a RadioReference Premium subscription and a free Web Service application key from your RadioReference account. Credentials are stored in your login Keychain.")
             }
-            checkResult
+            SwiftUI.Section {
+                HStack {
+                    Link("Get an API key…", destination: URL(string: "https://www.radioreference.com/account/api")!)
+                    Spacer()
+                    Button("Check & Save") { Task { await rr.validateAndSaveCredentials() } }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(rr.credentialCheck == .checking)
+                }
+                checkResult
+            }
         }
-        .padding(20)
+        .formStyle(.grouped)
         .onChange(of: rr.credentials) { _, _ in
             if rr.credentialCheck != .checking { rr.credentialCheck = nil }
         }
@@ -56,14 +100,17 @@ struct RadioReferenceSettings: View {
             Label("Login OK\(account.username.isEmpty ? "" : " for \(account.username)")\(account.subscriptionExpires.isEmpty ? "" : ". Premium expires \(account.subscriptionExpires)"). Saved.",
                   systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
+                .fixedSize(horizontal: false, vertical: true)
         case let .rejected(message):
             Label("Not saved. \(message)", systemImage: "xmark.octagon.fill")
                 .foregroundStyle(.red)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         case let .unverified(message):
             Label(message, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -73,18 +120,19 @@ struct ScannerSettings: View {
 
     var body: some View {
         Form {
-            Stepper(value: $scanner.pushIntervalMs, in: 100 ... 5000, step: 100) {
-                Text("Status update interval: \(scanner.pushIntervalMs) ms")
+            SwiftUI.Section {
+                SettingsStepper("Status update interval", value: $scanner.pushIntervalMs, in: 100 ... 5000, step: 100,
+                                display: "\(scanner.pushIntervalMs) ms")
+                    .onChange(of: scanner.pushIntervalMs) { _, _ in scanner.restartPush() }
             }
-            .onChange(of: scanner.pushIntervalMs) { _, _ in scanner.restartPush() }
-            Stepper(value: $scanner.massStorageMinutes, in: 1 ... 160) {
-                Text("SD Card mode time limit: \(scanner.massStorageMinutes) min")
+            SwiftUI.Section {
+                SettingsStepper("SD Card mode time limit", value: $scanner.massStorageMinutes, in: 1 ... 160, step: 1,
+                                display: "\(scanner.massStorageMinutes) min")
+            } footer: {
+                SettingsFootnote("Scanner ▸ Reboot into SD Card Mode mounts the scanner's SD card for editing favorites. The scanner reboots back into Serial mode when you choose Reboot into Serial Mode (which ejects the card) or when the time limit runs out.")
             }
-            Text("Scanner ▸ Reboot into SD Card Mode mounts the scanner's SD card for editing favorites. The scanner reboots back into Serial mode when you choose Reboot into Serial Mode (which ejects the card) or when the time limit runs out.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .padding(20)
+        .formStyle(.grouped)
     }
 }
 
@@ -96,16 +144,26 @@ struct WebAccessSettings: View {
     @State private var confirmNewCode = false
 
     var body: some View {
-        ScrollView {
-            Form {
+        Form {
+            SwiftUI.Section {
                 Toggle("Enable Web Access", isOn: $web.enabled)
-                HStack {
-                    TextField("Port", text: $portText)
-                        .frame(width: 140)
-                        .onSubmit(applyPort)
-                    Button("Apply", action: applyPort)
-                        .disabled(portText == String(web.port))
-                    if let portError { Text(portError).font(.caption).foregroundStyle(.red) }
+                LabeledContent("Port") {
+                    HStack {
+                        TextField("Port", text: $portText)
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 80)
+                            .onSubmit(applyPort)
+                        Button("Apply", action: applyPort)
+                            .disabled(portText == String(web.port))
+                    }
+                }
+                if let portError {
+                    Text(portError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Picker("Allow", selection: $web.scope) {
                     Text("This Mac only").tag(WebScope.localhost)
@@ -122,22 +180,26 @@ struct WebAccessSettings: View {
                     }
                 }
 
-                statusLine
+                LabeledContent("Status") { statusLine }
+            }
 
-                if web.enabled, let url = web.shareURL {
-                    LabeledContent("Address") {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .top) {
-                                Text(url.absoluteString).textSelection(.enabled).lineLimit(2)
-                                Spacer()
-                                Button("Copy") { copy(url.absoluteString) }
-                                Button("Open in Browser") { NSWorkspace.shared.open(url) }
-                            }
-                            if !web.alternateURLs.isEmpty {
-                                Text("Or: " + web.alternateURLs.map(\.absoluteString).joined(separator: "  "))
-                                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                            }
+            if web.enabled, let url = web.shareURL {
+                SwiftUI.Section("Address") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(url.absoluteString)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !web.alternateURLs.isEmpty {
+                            Text("Or: " + web.alternateURLs.map(\.absoluteString).joined(separator: "  "))
+                                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        Spacer()
+                        Button("Copy") { copy(url.absoluteString) }
+                        Button("Open in Browser") { NSWorkspace.shared.open(url) }
                     }
                     if web.scope == .lan, let qr = Self.qrCode(url.absoluteString) {
                         LabeledContent("Phone") {
@@ -146,14 +208,14 @@ struct WebAccessSettings: View {
                         }
                     }
                 }
-
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(20)
+
+            SwiftUI.Section {
+            } footer: {
+                SettingsFootnote(caption)
+            }
         }
+        .formStyle(.grouped)
         .onAppear { portText = String(web.port) }
         .onChange(of: web.port) { _, p in portText = String(p) }
         .confirmationDialog("Make a new access code?", isPresented: $confirmNewCode) {
@@ -188,6 +250,8 @@ struct WebAccessSettings: View {
             Label(message, systemImage: "xmark.octagon.fill")
                 .foregroundStyle(.red)
                 .textSelection(.enabled)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
