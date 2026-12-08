@@ -149,6 +149,22 @@ final class ActivityStore: ObservableObject {
         clipIndex[key] = list
     }
 
+    /// Drops deleted clip files (by standardized path, from `ClipRetention`) from the clip
+    /// index without rescanning the disk. The web's clip catalog follows the index, so their
+    /// `/clips/<id>.wav` links stop resolving.
+    func removeClips(paths: Set<String>) {
+        guard !paths.isEmpty else { return }
+        var index = clipIndex
+        var changed = false
+        for (key, urls) in index {
+            let kept = urls.filter { !paths.contains($0.standardizedFileURL.path) }
+            guard kept.count != urls.count else { continue }
+            changed = true
+            index[key] = kept.isEmpty ? nil : kept
+        }
+        if changed { clipIndex = index }
+    }
+
     /// `clips/<system>/<site>/<tgid>/<run>_<file>.wav`
     nonisolated private static func copyClips(_ run: DiscoveryRun, to dest: URL) -> Int {
         let fm = FileManager.default

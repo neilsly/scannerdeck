@@ -147,6 +147,7 @@ final class WebEventHub {
 
     /// A clip is attached after its call ends, and RadioReference names can arrive for hits
     /// already listed, often ones that are no longer the newest; send an update for those.
+    /// Also when a clip goes away (deleted by retention), so the page drops its play button.
     private func sendNewClips() {
         let recent = api.scanner.hits.prefix(200)
         for h in recent {
@@ -155,7 +156,7 @@ final class WebEventHub {
                 sentExtras[h.id] = now // new hit: hitsChanged() sends the insert
                 continue
             }
-            if now & ~before != 0 {
+            if now != before {
                 sentExtras[h.id] = now
                 send("hit", HitEventDTO(op: "update", hit: HitDTO(h, clips: api.clips)))
             }

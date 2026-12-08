@@ -30,7 +30,16 @@ final class AudioStore: ObservableObject {
     static let channelMixKey = "audio.channelMix"
     /// Last automatic channel decision per device: `audio.detectedMix.<uid>`.
     static let detectedMixPrefix = "audio.detectedMix."
+    static let clipMaxAgeDaysKey = "audio.clipMaxAgeDays"
+    static let clipMaxGBKey = "audio.clipMaxGB"
     static let preRollRange: ClosedRange<Double> = 0 ... 2
+    /// Retention choices offered in Settings; 0 = keep forever / no limit.
+    static let clipAgeChoices = [7, 14, 30, 60, 90, 180, 365, 0]
+    static let clipSizeChoices: [Double] = [1, 2, 5, 10, 20, 50, 100, 0]
+    static let defaultClipMaxAgeDays = 30
+    static let defaultClipMaxGB: Double = 5
+    /// Retention runs at most this often after clips finish (it also runs at launch and hourly).
+    static let cleanupThrottle: TimeInterval = 300
     static let postRollRange: ClosedRange<Double> = 0 ... 3
 
     private let defaults = UserDefaults.standard
@@ -99,6 +108,36 @@ final class AudioStore: ObservableObject {
     /// What automatic mixing decided for the current device (nil before deciding).
     @Published private(set) var detectedMix: ChannelMix?
 
+    /// Delete live recordings older than this many days; 0 keeps them forever.
+    @Published var clipMaxAgeDays: Int {
+        didSet {
+            guard clipMaxAgeDays != oldValue else { return }
+            defaults.set(clipMaxAgeDays, forKey: Self.clipMaxAgeDaysKey)
+            scheduleCleanup(after: 1.5, reason: "limit changed")
+        }
+    }
+
+    /// Keep live recordings under this many gigabytes (10^9 bytes); 0 = no limit.
+    @Published var clipMaxGB: Double {
+        didSet {
+            guard clipMaxGB != oldValue else { return }
+            defaults.set(clipMaxGB, forKey: Self.clipMaxGBKey)
+            scheduleCleanup(after: 1.5, reason: "limit changed")
+        }
+    }
+
+    /// Live recordings on disk (nil until the first scan finishes).
+    @Published private(set) var clipUsage: ClipRetention.Usage?
+    /// A cleanup is running.
+    @Published private(set) var isCleaningClips = false
+    /// What the last cleanup did, for Settings.
+    @Published private(set) var lastCleanupNote: String?
+
+    var retentionPolicy: ClipRetention.Policy {
+        .init(maxAgeDays: clipMaxAgeDays > 0 ? clipMaxAgeDays : nil,
+              maxBytes: clipMaxGB > 0 ? Int64(clipMaxGB * 1_000_000_000) : nil)
+    }
+
     /// A call is being recorded right now (clip file open).
     @Published private(set) var isRecordingCall = false
     @Published private(set) var lastError: String?
@@ -130,6 +169,10 @@ final class AudioStore: ObservableObject {
     private var restartsPaused = false
     private var recorderTask: Task<Void, Never>?
     private var monitorRestartTask: Task<Void, Never>?
+    private var cleanupTask: Task<Void, Never>?
+    private var hourlyCleanup: Task<Void, Never>?
+    private var lastCleanupRun: Date?
+    private var cleanupAgain = false
 
     init() {
         inputUID = defaults.string(forKey: Self.inputUIDKey) ?? ""
@@ -139,6 +182,8 @@ final class AudioStore: ObservableObject {
         preRoll = defaults.object(forKey: Self.preRollKey) as? Double ?? CallClipRecorder.Configuration().preRoll
         postRoll = defaults.object(forKey: Self.postRollKey) as? Double ?? CallClipRecorder.Configuration().postRoll
         channelMix = defaults.string(forKey: Self.channelMixKey).flatMap(ChannelMix.init(rawValue:)) ?? .automatic
+        clipMaxAgeDays = max(0, defaults.object(forKey: Self.clipMaxAgeDaysKey) as? Int ?? Self.defaultClipMaxAgeDays)
+        clipMaxGB = max(0, defaults.object(forKey: Self.clipMaxGBKey) as? Double ?? Self.defaultClipMaxGB)
         permission = Self.currentPermission()
         monitor.onConfigurationChange = { [weak self] in self?.restartMonitor() }
     }
@@ -165,6 +210,7 @@ final class AudioStore: ObservableObject {
         ]
         rebuildRecorder()
         start()
+        startRetention()
     }
 
     // MARK: Start / stop
@@ -354,6 +400,8 @@ final class AudioStore: ObservableObject {
     }
 
     private func shutdown() {
+        cleanupTask?.cancel()
+        hourlyCleanup?.cancel()
         stopCapture(quietly: true)
         recorder?.stop()
         recorder?.waitUntilIdle() // finish the WAV header of a clip in progress
@@ -487,6 +535,93 @@ final class AudioStore: ObservableObject {
         scanner?.attachClip(clip)
         log(String(format: "Recorded %@ (%.1f s, TGID %@%@)", clip.url.lastPathComponent, clip.duration, clip.info.tgid,
                    clip.isContinuation ? ", continued" : ""))
+        if var usage = clipUsage,
+           let size = (try? FileManager.default.attributesOfItem(atPath: clip.url.path))?[.size] as? NSNumber {
+            usage.count += 1
+            usage.bytes += size.int64Value
+            clipUsage = usage
+        }
+        // Throttled: at most one cleanup per `cleanupThrottle` from finished clips.
+        let wait = lastCleanupRun.map { max(0, Self.cleanupThrottle - Date().timeIntervalSince($0)) } ?? 0
+        if cleanupTask == nil { scheduleCleanup(after: max(5, wait), reason: nil) }
+    }
+
+    // MARK: Retention
+
+    /// Prunes at launch, then hourly.
+    private func startRetention() {
+        scheduleCleanup(after: 3, reason: nil)
+        hourlyCleanup = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+                guard !Task.isCancelled else { return }
+                self?.runCleanup(reason: nil)
+            }
+        }
+    }
+
+    /// Settings ▸ Audio ▸ Clean Up Now.
+    func cleanUpClipsNow() {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        runCleanup(reason: "Clean Up Now")
+    }
+
+    /// Runs a cleanup after `delay`, replacing one already scheduled.
+    private func scheduleCleanup(after delay: TimeInterval, reason: String?) {
+        guard attached else { return }
+        cleanupTask?.cancel()
+        cleanupTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.cleanupTask = nil
+            self.runCleanup(reason: reason)
+        }
+    }
+
+    /// Applies the retention limits off the main thread, then drops deleted clips from the
+    /// clip index and the Hit Log (and so from the web). `reason` non-nil logs even when
+    /// nothing was deleted.
+    private func runCleanup(reason: String?) {
+        guard let root = activity?.clipsRoot else { return }
+        guard !isCleaningClips else {
+            cleanupAgain = true
+            return
+        }
+        isCleaningClips = true
+        lastCleanupRun = Date()
+        let policy = retentionPolicy
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                ClipRetention.apply(root: root, policy: policy)
+            }.value
+            self?.cleanupFinished(result, reason: reason)
+        }
+    }
+
+    private func cleanupFinished(_ result: ClipRetention.Result, reason: String?) {
+        isCleaningClips = false
+        clipUsage = result.usage
+        if !result.deleted.isEmpty {
+            let paths = Set(result.deleted.map(\.standardizedFileURL.path))
+            activity?.removeClips(paths: paths)
+            scanner?.detachClips(paths: paths)
+        }
+        let size = ByteCountFormatter.string(fromByteCount: result.deletedBytes, countStyle: .file)
+        let note = result.deleted.isEmpty
+            ? "Nothing to delete"
+            : "Deleted \(result.deleted.count) old recording\(result.deleted.count == 1 ? "" : "s") (\(size))"
+        lastCleanupNote = note + " at " + Date().formatted(date: .omitted, time: .shortened)
+        if !result.deleted.isEmpty || reason != nil {
+            log("Recordings cleanup\(reason.map { " (\($0))" } ?? ""): \(note.lowercased()); "
+                + "\(result.usage.count) live clips, "
+                + ByteCountFormatter.string(fromByteCount: result.usage.bytes, countStyle: .file))
+        }
+        if !result.failed.isEmpty { log("Recordings cleanup couldn't delete \(result.failed.count) clip(s)") }
+        if cleanupAgain {
+            cleanupAgain = false
+            runCleanup(reason: nil)
+        }
     }
 
     // MARK: Listen (monitor)

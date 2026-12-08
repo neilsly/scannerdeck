@@ -210,9 +210,71 @@ struct AudioSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Divider()
+                Picker("Keep recordings", selection: $audio.clipMaxAgeDays) {
+                    ForEach(ageChoices, id: \.self) { days in
+                        Text(Self.ageLabel(days)).tag(days)
+                    }
+                }
+                Picker("Maximum space", selection: $audio.clipMaxGB) {
+                    ForEach(sizeChoices, id: \.self) { gb in
+                        Text(Self.sizeLabel(gb)).tag(gb)
+                    }
+                }
+                LabeledContent("Recordings") {
+                    HStack(spacing: 8) {
+                        Text(usageText).monospacedDigit()
+                        if audio.isCleaningClips { ProgressView().controlSize(.small) }
+                    }
+                }
+                HStack {
+                    Button("Clean Up Now") { audio.cleanUpClipsNow() }
+                        .disabled(audio.isCleaningClips || activity.clipsRoot == nil)
+                    if let note = audio.lastCleanupNote {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("Live recordings older than the age limit are deleted, then the oldest until they fit in the "
+                    + "space limit. This runs at launch, every hour and after new calls. Clips imported from "
+                    + "Discovery runs are never deleted.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(20)
         }
+    }
+
+    /// The standard choices, plus the saved value if it's something else (set by hand).
+    private var ageChoices: [Int] {
+        AudioStore.clipAgeChoices.contains(audio.clipMaxAgeDays)
+            ? AudioStore.clipAgeChoices : [audio.clipMaxAgeDays] + AudioStore.clipAgeChoices
+    }
+
+    private var sizeChoices: [Double] {
+        AudioStore.clipSizeChoices.contains(audio.clipMaxGB)
+            ? AudioStore.clipSizeChoices : [audio.clipMaxGB] + AudioStore.clipSizeChoices
+    }
+
+    private static func ageLabel(_ days: Int) -> String {
+        switch days {
+        case 0: return "Forever"
+        case 7: return "1 week"
+        case 14: return "2 weeks"
+        case 365: return "1 year"
+        default: return days == 1 ? "1 day" : "\(days) days"
+        }
+    }
+
+    private static func sizeLabel(_ gb: Double) -> String {
+        gb == 0 ? "No limit" : "\(gb.formatted(.number.precision(.fractionLength(0 ... 1)))) GB"
+    }
+
+    private var usageText: String {
+        guard let usage = audio.clipUsage else { return "Counting…" }
+        let size = ByteCountFormatter.string(fromByteCount: usage.bytes, countStyle: .file)
+        return "\(size) in \(usage.count.formatted()) clip\(usage.count == 1 ? "" : "s")"
     }
 
     private var caption: String {

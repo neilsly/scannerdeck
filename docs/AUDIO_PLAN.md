@@ -89,6 +89,27 @@ between calls, speech about −13 dBFS RMS with peaks near 0 dBFS at scanner vol
   UI can be tested headless; regenerate `WebAssets+Generated.swift` with
   `scripts/embed-web.sh`.
 
+## Retention
+
+Live clips take about 115 MB per hour of call audio, so old ones are deleted automatically.
+
+- `ScannerKit/Audio/ClipRetention` (pure, unit-tested against temp folders): finds live
+  clips (only regular files named `LIVE_SS-MM-HH_DD-MM-YYYY[_n].wav`), deletes those older
+  than the age limit, then the oldest until the total is at or under the size limit, and
+  removes folders that this emptied (`rmdir`, never the clips root). Discovery clips in
+  the same tree are never counted or deleted. Age is the file's modification date (when
+  the call ended; the name's time is local with no zone, ambiguous around DST). The walk
+  uses `lstat` and never follows or deletes symlinks. Clips modified in the last 10
+  minutes are never deleted (one may still be being written).
+- Settings ▸ Audio: "Keep recordings" (`audio.clipMaxAgeDays`, default 30, 0 = forever)
+  and "Maximum space" (`audio.clipMaxGB`, default 5 GB = 5×10⁹ bytes, 0 = no limit),
+  current usage, and Clean Up Now.
+- `AudioStore` runs it off the main thread 3 s after launch, hourly, after a limit
+  changes, and after finished clips (at most every 5 min). Deleted files are dropped
+  from `ActivityStore.clipIndex` (`removeClips`), which rebuilds the web's clip catalog
+  (`/clips/<id>.wav` then 404s), and from `HitRecord.clip` (`detachClips`);
+  `WebEventHub` sends a hit `update` without `clipURL` when a hit's clip goes away.
+
 ## Testing
 
 - Unit tests for every ScannerKit/Audio type (levels, resampling accuracy on a sine,

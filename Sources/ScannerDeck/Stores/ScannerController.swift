@@ -557,6 +557,21 @@ final class ScannerController: ObservableObject {
         }
     }
 
+    /// Clears `clip` on hits whose recording was deleted (by standardized path), so the Hit
+    /// Log and the web don't offer a file that's gone.
+    func detachClips(paths: Set<String>) {
+        guard !paths.isEmpty else { return }
+        var updated = hits
+        var changed = false
+        for i in updated.indices {
+            if let clip = updated[i].clip, paths.contains(clip.standardizedFileURL.path) {
+                updated[i].clip = nil
+                changed = true
+            }
+        }
+        if changed { hits = updated }
+    }
+
     func log(_ direction: ConsoleLine.Direction, _ text: String) {
         consoleSeq += 1
         console.append(ConsoleLine(seq: consoleSeq, direction: direction, text: text))
