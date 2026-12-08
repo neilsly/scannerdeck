@@ -76,7 +76,9 @@ extension WebAPI {
     }
 
     /// Never calls `switchToSerial(favorites:)`: that can show a modal alert on the Mac.
-    /// `{"enabled": true|false}` switches ID Search; `{"keepOff": true}` stops the warning.
+    /// `{"enabled": true|false}` switches ID Search for the system on screen; `{"enabled": true,
+    /// "lost": true}` turns it back on for the system `idSearchLost` names; `{"keepOff": true}`
+    /// stops the warning.
     func idSearch(_ req: HTTPRequest) async -> HTTPResponse {
         guard let body = body(IDSearchBody.self, req), body.enabled != nil || body.keepOff == true else {
             return Self.badRequest("Send {\"enabled\": true|false} or {\"keepOff\": true}.")
@@ -86,11 +88,17 @@ extension WebAPI {
             return .json(LiveStatusDTO(scanner))
         }
         guard hasLink else { return notConnected }
-        switch await scanner.setIDSearch(body.enabled!) {
+        let enabled = body.enabled!
+        let result = enabled && body.lost == true
+            ? await scanner.turnLostIDSearchBackOn() : await scanner.setIDSearch(enabled)
+        switch result {
         case .done, .alreadySet: return .json(LiveStatusDTO(scanner))
         case .notConnected: return notConnected
         case .notTrunked: return Self.conflict("not_trunked", "The scanner isn't scanning a trunked system (or is in its menu).")
         case .unconfirmed: return Self.conflict("unconfirmed", "The scanner didn't confirm. Press Func then E on the scanner.")
+        case .busy: return Self.conflict("busy", "ID Search is already being switched. Try again in a few seconds.")
+        case .otherSystem:
+            return Self.conflict("other_system", "The scanner is on another system. Try again while it shows \(scanner.idSearchLost ?? "that system"), or press Func then E on the scanner then.")
         }
     }
 

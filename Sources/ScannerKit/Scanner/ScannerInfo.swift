@@ -62,6 +62,18 @@ public struct ScannerInfo: Equatable, Sendable {
         return nil
     }
 
+    /// Only the "<system> ID Search On/Off" popup the scanner shows right after Func, E/Yes
+    /// (not the "ID Searching..." / "ID Scanning..." idle text, which lags behind a toggle).
+    public var idSearchPopup: Bool? {
+        let popup = elements.filter { $0.name == "PopupScreen" }.flatMap { $0.attributes.values }
+        for text in (popup + displayText).reversed() {
+            let t = text.lowercased()
+            if t.contains("id search on") { return true }
+            if t.contains("id search off") { return false }
+        }
+        return nil
+    }
+
     public var isTrunked: Bool {
         mode.localizedCaseInsensitiveContains("trunk") || (systemType ?? "").localizedCaseInsensitiveContains("trunk")
     }
