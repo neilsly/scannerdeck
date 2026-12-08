@@ -4,3 +4,8 @@ build/
 *.xcodeproj/
 DerivedData/
 .DS_Store
+
+# Local AI tooling state and agent worktrees
+.claude-flow/
+.swarm/
+.claude/worktrees/
