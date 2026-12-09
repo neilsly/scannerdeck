@@ -265,7 +265,7 @@ final class TranscriptionStore: ObservableObject {
         remember(t, for: clip)
         revision &+= 1
         delivered.send((clip, t))
-        if t.hasSpeech { scanner?.attachTranscript(t.text, clip: clip) }
+        if t.hasSpeech { scanner?.attachTranscript(t, clip: clip) }
     }
 
     private func publishCounts() {
