@@ -18,6 +18,8 @@ struct HitRecord: Identifiable, Hashable {
     var nameFromRR = false
     /// The live recording of this transmission (`LIVE_….wav`), once its clip is finished.
     var clip: URL?
+    /// When `clip`'s first sample was recorded, to find this hit's part of its transcript.
+    var clipStart: Date?
     /// What was said, from the clip's on-device transcript (see `TranscriptionStore`).
     var transcript: String?
 
@@ -572,6 +574,7 @@ final class ScannerController: ObservableObject {
         for i in ClipHitMatcher.indices(for: clip, in: hits, system: \.system, tgid: \.tgid, start: \.start,
                                         end: \.end, hasClip: { $0.clip != nil }) {
             hits[i].clip = clip.url
+            hits[i].clipStart = clip.start
         }
     }
 
@@ -584,6 +587,7 @@ final class ScannerController: ObservableObject {
         for i in updated.indices {
             if let clip = updated[i].clip, paths.contains(clip.standardizedFileURL.path) {
                 updated[i].clip = nil
+                updated[i].clipStart = nil
                 updated[i].transcript = nil
                 changed = true
             }
@@ -591,9 +595,17 @@ final class ScannerController: ObservableObject {
         if changed { hits = updated }
     }
 
-    /// Sets `transcript` on the hits recorded in `clip`.
-    func attachTranscript(_ text: String, clip: URL) {
-        for i in hits.indices where hits[i].clip == clip && hits[i].transcript != text {
+    /// Sets `transcript` on the hits recorded in `clip`. Back-to-back transmissions on one
+    /// talkgroup share a clip, so each hit gets only the words spoken during it.
+    func attachTranscript(_ t: ClipTranscript, clip: URL) {
+        let idx = hits.indices.filter { hits[$0].clip == clip }
+        guard !idx.isEmpty else { return }
+        // Hits from before the clip start was kept: the earliest hit minus the default pre-roll.
+        let origin = idx.compactMap { hits[$0].clipStart }.min()
+            ?? (idx.map { hits[$0].start }.min()!.addingTimeInterval(-CallClipRecorder.Configuration().preRoll))
+        let spans = idx.map { TranscriptSplit.Span(start: hits[$0].start.timeIntervalSince(origin),
+                                                   end: hits[$0].end.timeIntervalSince(origin)) }
+        for (i, text) in zip(idx, TranscriptSplit.assign(t, to: spans)) where hits[i].transcript != text {
             hits[i].transcript = text
         }
     }

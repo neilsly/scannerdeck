@@ -225,3 +225,38 @@ final class DeadlineTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
 }
+
+final class TranscriptSplitTests: XCTestCase {
+    private func transcript(_ segs: [(Double, Double, String)]) -> ClipTranscript {
+        ClipTranscript(segments: segs.map { .init(start: $0.0, end: $0.1, text: $0.2) }, engine: "t", locale: "en-US")
+    }
+
+    func testEachHitGetsOnlyItsOwnWords() {
+        let t = transcript([(1.0, 4.0, "Engine 3 responding."), (6.2, 8.0, "Copy, engine 3."), (9.1, 12.0, "On scene.")])
+        let hits = [TranscriptSplit.Span(start: 1.0, end: 4.5), .init(start: 6.0, end: 8.3), .init(start: 9.3, end: 12.0)]
+        XCTAssertEqual(TranscriptSplit.assign(t, to: hits), ["Engine 3 responding.", "Copy, engine 3.", "On scene."])
+    }
+
+    /// Scanner status lags the audio: a segment starting just before its hit still goes to it.
+    func testLaggingStatusStillMatches() {
+        let t = transcript([(0.4, 3.0, "First."), (4.6, 7.0, "Second.")])
+        let hits = [TranscriptSplit.Span(start: 1.0, end: 3.4), .init(start: 5.0, end: 7.5)]
+        XCTAssertEqual(TranscriptSplit.assign(t, to: hits), ["First.", "Second."])
+    }
+
+    func testSegmentOutsideEveryHitGoesToNearestAndNothingRepeats() {
+        let t = transcript([(0.0, 0.5, "Uh"), (2.0, 3.0, "go ahead"), (10.0, 11.0, "clear")])
+        let hits = [TranscriptSplit.Span(start: 1.0, end: 3.0), .init(start: 5.0, end: 8.0)]
+        XCTAssertEqual(TranscriptSplit.assign(t, to: hits), ["Uh go ahead", "clear"])
+    }
+
+    func testHitWithNoSpeechGetsNil() {
+        let t = transcript([(1.0, 2.0, "Only one.")])
+        XCTAssertEqual(TranscriptSplit.assign(t, to: [.init(start: 0.5, end: 2.5), .init(start: 5, end: 6)]), ["Only one.", nil])
+    }
+
+    func testNoSegmentsGivesWholeTextToEarliestHit() {
+        let t = ClipTranscript(text: "Whole text", engine: "t", locale: "en-US")
+        XCTAssertEqual(TranscriptSplit.assign(t, to: [.init(start: 5, end: 6), .init(start: 1, end: 2)]), [nil, "Whole text"])
+    }
+}
