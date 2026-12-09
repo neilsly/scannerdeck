@@ -193,3 +193,35 @@ final class TextSearchTests: XCTestCase {
         XCTAssertFalse(TextSearch.matches("#", in: ["Kent - East"]))
     }
 }
+
+final class DeadlineTests: XCTestCase {
+    func testReturnsResultBeforeDeadline() async throws {
+        let v = try await Deadline.run(seconds: 5) { 42 }
+        XCTAssertEqual(v, 42)
+    }
+
+    func testPassesErrorsThrough() async {
+        struct Boom: Error {}
+        do {
+            _ = try await Deadline.run(seconds: 5) { () async throws -> Int in throw Boom() }
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertTrue(error is Boom)
+        }
+    }
+
+    /// Work stuck in a call that ignores cancellation must not block the caller.
+    func testTimesOutWorkThatIgnoresCancellation() async {
+        let started = Date()
+        do {
+            _ = try await Deadline.run(seconds: 0.2) { () async throws -> Int in
+                Thread.sleep(forTimeInterval: 2) // blocks and ignores cancellation
+                return 1
+            }
+            XCTFail("expected a timeout")
+        } catch {
+            XCTAssertEqual(error as? DeadlineExceeded, DeadlineExceeded(seconds: 0.2))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+}

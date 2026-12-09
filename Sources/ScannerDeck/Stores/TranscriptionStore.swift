@@ -217,12 +217,18 @@ final class TranscriptionStore: ObservableObject {
             if !FileManager.default.fileExists(atPath: item.url.path) { continue }
             if let t = ClipTranscript.load(for: item.url) { deliver(t, for: item.url); continue }
             let clip = item.url
+            let limit = Self.timeLimit(for: clip)
             do {
-                let t = try await Task.detached(priority: item.kind == .live ? .utility : .background) {
-                    let t = try await engine.transcribe(clip)
-                    try t.write(for: clip)
-                    return t
-                }.value
+                // The engine has been seen to never return for a clip (Dec 8: the worker sat
+                // stuck for hours and every later clip queued behind it), so each clip gets a
+                // time limit and a stuck engine is replaced.
+                let t = try await Deadline.run(seconds: limit) {
+                    try await Task.detached(priority: item.kind == .live ? .utility : .background) {
+                        let t = try await engine.transcribe(clip)
+                        try t.write(for: clip)
+                        return t
+                    }.value
+                }
                 guard !Task.isCancelled, enabled else { break }
                 transcribedCount += 1
                 if !t.hasSpeech { withoutSpeechCount += 1 }
@@ -232,6 +238,12 @@ final class TranscriptionStore: ObservableObject {
                     realTimeFactor = engineSeconds / audioSeconds
                 }
                 deliver(t, for: clip)
+            } catch is DeadlineExceeded {
+                guard !Task.isCancelled, enabled else { break }
+                failedCount += 1
+                NSLog("[ScannerDeck] Transcription of %@ timed out after %.0f s; restarting the engine",
+                      clip.lastPathComponent, limit)
+                if case let .success(fresh) = TranscriptionEngines.make() { self.engine = fresh }
             } catch {
                 failedCount += 1
                 NSLog("[ScannerDeck] Transcription of %@ failed: %@", clip.lastPathComponent, "\(error)")
@@ -240,6 +252,13 @@ final class TranscriptionStore: ObservableObject {
         }
         if enabled, engine != nil { state = .ready }
         publishCounts()
+    }
+
+    /// 30 s plus the clip's length (16 kHz mono PCM16 = 32 000 bytes/s): the engine runs at
+    /// about 100× real time, so only a stuck one gets near this.
+    static func timeLimit(for clip: URL) -> Double {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: clip.path)[.size] as? Int) ?? 0
+        return 30 + Double(bytes) / 32000
     }
 
     private func deliver(_ t: ClipTranscript, for clip: URL) {
